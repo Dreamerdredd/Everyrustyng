@@ -1,4 +1,4 @@
-# Everyrustyng
+# Everyrusthing
 
 Buscador de archivos y aplicaciones para Windows escrito en Rust, pensado para gastar muy poca memoria. El ejecutable se llama **Lince** (`lince.exe`, unos 340 KB, sin dependencias externas).
 
