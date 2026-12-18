@@ -4,10 +4,12 @@
 #![windows_subsystem = "windows"]
 
 mod apps;
+mod calc;
 mod fold;
 mod hook;
 mod index;
 mod ntfs;
+mod settings;
 mod ui;
 mod wide;
 
@@ -93,7 +95,7 @@ fn stats(out: &str) {
     r.push(format!("apps: {}", APPS.read().unwrap().len()));
     let (p, ws) = mem();
     r.push(format!("tras indexar: privada {} KB, conjunto de trabajo {} KB", p / 1024, ws / 1024));
-    for q in ["chrome", "a", "musica", "*.pdf", "steam", "system32\\ notepad"] {
+    for q in ["chrome", "a", "musica", "*.pdf", "steam", "system32\\ notepad", "2+3*4", "wifi", "vsc", "index.js"] {
         let t = Instant::now();
         let items = ui::search(q);
         let first = items.first().map(|i| format!("{} | {}", i.title, i.sub)).unwrap_or_default();

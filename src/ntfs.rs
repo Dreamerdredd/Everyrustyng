@@ -251,6 +251,7 @@ pub fn run(letter: char) {
                 }
                 let mut vols = VOLS.write().unwrap();
                 let Some(v) = vols.iter_mut().find(|v| v.letter == letter) else { continue };
+                let mem0 = v.memory();
                 each_record(&bytes[8..], |rec, parent, attrs, reason, name| {
                     if rec < 24 {
                         return;
@@ -265,6 +266,12 @@ pub fn run(letter: char) {
                 });
                 if v.needs_compact() {
                     v.compact();
+                }
+                // El índice creció o se compactó: avisar para devolver la memoria tocada.
+                let grew = v.memory() != mem0;
+                drop(vols);
+                if grew {
+                    notify_ui();
                 }
             }
             Ok(_) => {}

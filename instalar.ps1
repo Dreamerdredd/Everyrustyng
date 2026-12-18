@@ -1,9 +1,12 @@
 # Instala Lince: copia el exe a Program Files y crea la tarea que lo abre al iniciar sesion
 # (como administrador, necesario para leer los discos). Ejecutar como administrador.
 $ErrorActionPreference = 'Stop'
-$src = Join-Path $PSScriptRoot 'target\release\lince.exe'
+# lince.exe junto al script (descarga de la release) o el compilado con cargo.
+$src = Join-Path $PSScriptRoot 'lince.exe'
+if (-not (Test-Path $src)) { $src = Join-Path $PSScriptRoot 'target\release\lince.exe' }
 $dir = 'C:\Program Files\Lince'
-Get-Process lince -ErrorAction SilentlyContinue | Stop-Process -Force
+# Esperar a que se cierre del todo: si no, el exe sigue bloqueado y la copia falla.
+Get-Process lince -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $src "$dir\lince.exe" -Force
 

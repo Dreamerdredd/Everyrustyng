@@ -10,7 +10,7 @@
 
 use crate::fold::{find_ascii_ci, find_exact, fold, fold_into, fold_utf8_into};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 pub const EMPTY: u32 = u32::MAX;
 pub const ROOT: u32 = 5;
@@ -142,18 +142,28 @@ impl Volume {
         self.garbage > (1 << 20) && self.garbage * 3 > self.names.len()
     }
 
-    /// Reescribe la tabla de nombres sin los restos de borrados y renombrados.
+    /// Reescribe la tabla de nombres sin los restos de borrados y renombrados, y guarda
+    /// una sola vez cada nombre repetido (index.js, desktop.ini, LICENSE...).
     pub fn compact(&mut self) {
-        let live_bytes = self.names.len() - self.garbage;
-        let mut nn: Vec<u8> = Vec::with_capacity(live_bytes);
-        for ri in 0..self.parent.len() {
-            if self.parent[ri] != EMPTY {
+        // Con nombres compartidos, `garbage` puede contar de más: solo sirve de aviso.
+        let mut nn: Vec<u8> = Vec::with_capacity(self.names.len().saturating_sub(self.garbage).max(1024));
+        {
+            let names = &self.names;
+            let mut seen: HashMap<&[u8], u32> = HashMap::with_capacity(self.live);
+            for ri in 0..self.parent.len() {
+                if self.parent[ri] == EMPTY {
+                    continue;
+                }
                 let o = self.off[ri] as usize;
-                let l = (self.meta[ri] & LEN) as usize;
-                self.off[ri] = nn.len() as u32;
-                nn.extend_from_slice(&self.names[o..o + l]);
+                let n = &names[o..o + (self.meta[ri] & LEN) as usize];
+                self.off[ri] = *seen.entry(n).or_insert_with(|| {
+                    nn.extend_from_slice(n);
+                    (nn.len() - n.len()) as u32
+                });
             }
         }
+        // Margen para ~10 000 nombres nuevos sin copiar toda la tabla.
+        nn.shrink_to(nn.len() + 256 * 1024);
         self.names = nn;
         self.garbage = 0;
     }
@@ -505,5 +515,13 @@ mod tests {
         v.compact();
         assert_eq!(find(&v, "mp3"), vec!["C:\\Users\\otra.mp3"]);
         assert_eq!(v.live, 3);
+        // Nombres repetidos se guardan una vez.
+        v.set(40, 30, &u("index.js"), false);
+        v.set(41, 33, &u("index.js"), false);
+        v.compact();
+        assert_eq!(v.name_bytes(), "Users".len() + "otra.mp3".len() + "Windows".len() + "index.js".len());
+        let mut both = find(&v, "index.js");
+        both.sort();
+        assert_eq!(both, vec!["C:\\Users\\index.js", "C:\\Windows\\index.js"]);
     }
 }
