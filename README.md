@@ -1,6 +1,6 @@
 # Everyrusthing
 
-Buscador de archivos, aplicaciones y ajustes para Windows escrito en Rust, pensado para gastar muy poca memoria. El ejecutable se llama **Lince** (`lince.exe`, unos 620 KB, sin dependencias externas).
+Buscador de archivos, aplicaciones y ajustes para Windows escrito en Rust, pensado para gastar muy poca memoria. El ejecutable se llama **Lince** (`lince.exe`, unos 700 KB, sin dependencias externas).
 
 Sustituye a la búsqueda del menú Inicio: pulsa **Win+S** o empieza a escribir con el menú Inicio abierto y aparece una barra abajo al centro. La barra se puede mover y estirar.
 
@@ -140,6 +140,10 @@ El instalador copia `lince.exe` a `Archivos de programa\Lince` y crea la tarea p
 Para quitarlo: `desinstalar.ps1`, también como administrador.
 
 Aunque Lince corre como administrador, todo lo que abre se lanza a través del Explorador, así que los programas se abren con permisos normales. La excepción es el atajo «Abrir como administrador», que lo hace a propósito.
+
+## Icono
+
+`recursos/lince.ico` se incluye solo al compilar con la cadena gnu. Para cambiarlo, edita `recursos/icono.py` y ejecútalo (necesita Python y Pillow).
 
 ## Pruebas
 

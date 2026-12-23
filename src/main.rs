@@ -13,6 +13,8 @@ mod draw;
 mod fold;
 mod helper;
 mod hook;
+#[cfg(target_env = "gnu")]
+mod icon;
 mod index;
 mod ntfs;
 mod panel;
