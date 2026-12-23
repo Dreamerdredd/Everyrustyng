@@ -4,7 +4,7 @@
 
 **[English](#english)** &nbsp;·&nbsp; **[Español](#español)** &nbsp;·&nbsp; **[Download / Descargar](../../releases/latest)**
 
-![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-E8842C?style=flat-square&labelColor=2B201C) ![Rust](https://img.shields.io/badge/made%20with%20%2F%20hecho%20en-Rust-E8842C?style=flat-square&labelColor=2B201C) ![700 KB](https://img.shields.io/badge/.exe-700%20KB-E8842C?style=flat-square&labelColor=2B201C) ![0.1 MB idle](https://img.shields.io/badge/RAM-0.1%20MB%20idle%20%2F%20en%20reposo-E8842C?style=flat-square&labelColor=2B201C)
+![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-E8842C?style=flat-square&labelColor=2B201C) ![Rust](https://img.shields.io/badge/made%20with%20%2F%20hecho%20en-Rust-E8842C?style=flat-square&labelColor=2B201C) ![740 KB](https://img.shields.io/badge/.exe-740%20KB-E8842C?style=flat-square&labelColor=2B201C) ![0.1 MB idle](https://img.shields.io/badge/RAM-0.1%20MB%20idle%20%2F%20en%20reposo-E8842C?style=flat-square&labelColor=2B201C)
 
 </div>
 
@@ -16,45 +16,44 @@ Everyrusthing is a search bar for Windows. Press **Win+S**, type a few letters a
 
 The program itself is called **Lince**, Spanish for *lynx*, an animal known for its sharp eyesight.
 
-> [!NOTE]
-> The app's interface is only in Spanish for now, and it lists Windows settings by their Spanish names. This page and the guide are in both languages.
-
 ### What it does
 
 - **Finds everything by name:** files and folders on any internal or USB drive, installed apps, Windows settings and classic tools such as Device Manager.
 - **Answers as you type.** On the test PC, half a million files take 2 seconds to index and each search takes less than 25 milliseconds.
 - **Stays out of the way.** It opens what you choose, fades out and gives its memory back to Windows.
 - **Adapts to you:** change the shortcuts, size, position and theme from a visual settings panel.
+- **Speaks English and Spanish.** It follows the language of Windows, and you can change it in the settings.
 - **Does quick math:** type `(1.5+1)x2` and press Enter to copy the result.
 - **Keeps your data on your PC.** It has no network code, no ads and no telemetry.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/img/atajos.png" alt="Shortcut settings with three presets"><br><sub><b>Shortcuts.</b> Three presets, or record your own keys.</sub></td>
-    <td width="50%"><img src="docs/img/aspecto.png" alt="Appearance settings with a miniature screen"><br><sub><b>Appearance.</b> Drag the bar on the miniature screen to place it.</sub></td>
+    <td width="50%"><img src="docs/img/en/atajos.png" alt="Shortcut settings with three presets"><br><sub><b>Shortcuts.</b> Three presets, or record your own keys.</sub></td>
+    <td width="50%"><img src="docs/img/en/aspecto.png" alt="Appearance settings with a miniature screen"><br><sub><b>Appearance.</b> Drag the bar on the miniature screen to place it.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/img/comportamiento.png" alt="Behavior settings"><br><sub><b>Behavior.</b> Choose how the bar closes.</sub></td>
-    <td><img src="docs/img/discos.png" alt="Drive settings"><br><sub><b>Drives.</b> Choose where to search.</sub></td>
+    <td width="50%"><img src="docs/img/en/comportamiento.png" alt="Behavior settings, with the language at the bottom"><br><sub><b>Behavior.</b> Choose how the bar closes, and the language.</sub></td>
+    <td width="50%"><img src="docs/img/en/discos.png" alt="Drive settings"><br><sub><b>Drives.</b> Choose where to search.</sub></td>
   </tr>
 </table>
 
 ### Install
 
-1. Download `lince.exe` and `instalar.ps1` from the [latest release](../../releases/latest) into your Downloads folder.
-2. Right-click the Start button and choose **Terminal (Admin)**. On Windows 10 it is called **Windows PowerShell (Admin)**.
-3. Paste this line and press Enter:
+<img src="docs/img/en/instalar.png" alt="Lince installer, with a language switch and an Install button" width="330" align="right">
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\instalar.ps1"
-   ```
+1. Download **`LinceSetup.exe`** from the [latest release](../../releases/latest).
+2. Open it and press **Install**.
+3. Windows asks for permission: choose **Yes**.
 
-Then press **Win+S**. It will also start with Windows from now on.
+Then press **Win+S**. Lince will also start with Windows from now on.
 
-To update, do the same with the new version: your settings are kept. To remove it, download `desinstalar.ps1` and run it the same way.
+- **To update**, open the new `LinceSetup.exe`: your settings are kept.
+- **To remove it**, go to Windows Settings → Apps → Installed apps → Lince → Uninstall.
+
+<br clear="right">
 
 > [!IMPORTANT]
-> The program is not digitally signed, so Windows may show a warning when you download it. It needs administrator rights to read the drives' file table quickly. The apps you open from it still run with normal permissions.
+> The program is not digitally signed, so Windows may say that it "protected your PC". If you trust this project, choose **More info** and then **Run anyway**. Lince needs administrator rights to read the drives' file table quickly. The apps you open from it still run with normal permissions.
 
 ### Basic keys
 
@@ -90,32 +89,38 @@ El programa se llama **Lince**, por la vista de lince.
 - **Responde mientras escribes.** En el PC de pruebas, medio millón de archivos se indexan en 2 segundos y cada búsqueda tarda menos de 25 milésimas.
 - **No estorba.** Abre lo que eliges, se desvanece y devuelve su memoria a Windows.
 - **Se adapta a ti:** cambia los atajos, el tamaño, la posición y el tema desde un panel visual.
+- **Habla español e inglés.** Usa el idioma de Windows, y puedes cambiarlo en la configuración.
 - **Hace cuentas rápidas:** escribe `(1,5+1)x2` y pulsa Intro para copiar el resultado.
 - **Tus datos no salen de tu PC.** No tiene código de red, ni anuncios, ni telemetría.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/img/claro.png" alt="Búsqueda de ajustes de Windows con el tema claro"><br><sub><b>Tema claro</b> y ajustes de Windows entre los resultados.</sub></td>
-    <td width="50%"><img src="docs/img/calculadora.png" alt="Calculadora en la barra"><br><sub><b>Calculadora</b> en la misma barra.</sub></td>
+    <td width="50%"><img src="docs/img/es/atajos.png" alt="Atajos con tres preajustes"><br><sub><b>Atajos.</b> Tres preajustes, o graba tus propias teclas.</sub></td>
+    <td width="50%"><img src="docs/img/es/aspecto.png" alt="Aspecto, con una pantalla en miniatura"><br><sub><b>Aspecto.</b> Arrastra la barra en la pantalla en miniatura para colocarla.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/img/es/comportamiento.png" alt="Comportamiento, con el idioma al final"><br><sub><b>Comportamiento.</b> Elige cómo se cierra la barra y el idioma.</sub></td>
+    <td width="50%"><img src="docs/img/es/discos.png" alt="Discos donde buscar"><br><sub><b>Discos.</b> Elige dónde buscar.</sub></td>
   </tr>
 </table>
 
 ### Instalar
 
-1. Descarga `lince.exe` e `instalar.ps1` de la [última versión](../../releases/latest) en tu carpeta Descargas.
-2. Haz clic derecho en el botón Inicio y elige **Terminal (Administrador)**. En Windows 10 se llama **Windows PowerShell (Administrador)**.
-3. Pega esta línea y pulsa Intro:
+<img src="docs/img/es/instalar.png" alt="Instalador de Lince, con el idioma y el botón Instalar" width="330" align="right">
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\instalar.ps1"
-   ```
+1. Descarga **`LinceSetup.exe`** de la [última versión](../../releases/latest).
+2. Ábrelo y pulsa **Instalar**.
+3. Windows te pide permiso: elige **Sí**.
 
-Después pulsa **Win+S**. Desde ese momento también se abrirá solo con Windows.
+Después pulsa **Win+S**. Desde ese momento, Lince también se abrirá solo con Windows.
 
-Para actualizar, haz lo mismo con la versión nueva: tus ajustes se conservan. Para quitarlo, descarga `desinstalar.ps1` y ejecútalo de la misma forma.
+- **Para actualizar**, abre el `LinceSetup.exe` nuevo: tus ajustes se conservan.
+- **Para quitarlo**, ve a Configuración de Windows → Aplicaciones → Aplicaciones instaladas → Lince → Desinstalar.
+
+<br clear="right">
 
 > [!IMPORTANT]
-> El programa no está firmado, así que Windows puede mostrar un aviso al descargarlo. Pide permisos de administrador para leer rápido la tabla de archivos de los discos. Lo que abres desde él se abre con permisos normales.
+> El programa no está firmado, así que Windows puede decir que «protegió su PC». Si confías en este proyecto, elige **Más información** y después **Ejecutar de todas formas**. Lince pide permisos de administrador para leer rápido la tabla de archivos de los discos. Lo que abres desde él se abre con permisos normales.
 
 ### Teclas básicas
 

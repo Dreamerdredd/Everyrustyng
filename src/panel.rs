@@ -3,6 +3,7 @@
 
 use crate::config::*;
 use crate::draw::{Canvas, Rc};
+use crate::lang::{english, t, tf};
 use crate::ui::{accent, changed, note, place, px, ratio, redraw, st, Hit};
 use crate::{disk, hook, VOLS};
 use std::sync::atomic::Ordering::Relaxed;
@@ -29,33 +30,45 @@ pub enum Ctl {
     Reset,
 }
 
-const TABS: [(&str, &str); 4] = [("\u{E765}", "Atajos"), ("\u{E790}", "Aspecto"), ("\u{E9E9}", "Comportamiento"), ("\u{EDA2}", "Discos")];
+const TABS: [(&str, [&str; 2]); 4] = [
+    ("\u{E765}", ["Atajos", "Shortcuts"]),
+    ("\u{E790}", ["Aspecto", "Appearance"]),
+    ("\u{E9E9}", ["Comportamiento", "Behavior"]),
+    ("\u{EDA2}", ["Discos", "Drives"]),
+];
 
 /// (icono, título, explicación) de cada ajuste.
 fn label(i: usize) -> (&'static str, &'static str, &'static str) {
     match i {
-        SHOW => ("\u{E8A7}", "Mostrar u ocultar la barra", "Desde cualquier programa"),
-        OPEN => ("\u{E768}", "Abrir el resultado", "Además de Intro, que siempre abre"),
-        FOLDER => ("\u{E838}", "Abrir su carpeta", "Muestra dónde está guardado"),
-        ADMIN => ("\u{E7EF}", "Abrir como administrador", "Solo programas"),
-        COPY => ("\u{E8C8}", "Copiar la ruta", "O el resultado de la calculadora"),
-        CONFIG => ("\u{E713}", "Abrir esta configuración", "También con el engranaje"),
-        POS => ("\u{E7F4}", "Posición", "O arrastra la barra en la pantalla de arriba"),
-        WIDTH => ("", "Ancho", "px"),
-        ROWS => ("", "Resultados a la vista", ""),
-        SCALE => ("", "Tamaño del texto", "%"),
-        LIGHT => ("\u{E708}", "Tema", "Colores de la barra"),
-        TOPMOST => ("\u{E840}", "Siempre encima", "La barra se ve por delante de las demás ventanas"),
-        OUTSIDE => ("\u{E8B0}", "Cerrar al tocar fuera", "Un clic en cualquier otra parte la cierra"),
-        ONOPEN => ("\u{E8A7}", "Al abrir algo, la barra…", "Suave: avisa y se desvanece en un segundo"),
-        _ => ("\u{E765}", "Buscar desde el menú Inicio", "Con Inicio abierto, escribe y sale Lince"),
+        SHOW => ("\u{E8A7}", t("Mostrar u ocultar la barra", "Show or hide the bar"), t("Desde cualquier programa", "From any program")),
+        OPEN => ("\u{E768}", t("Abrir el resultado", "Open the result"), t("Además de Intro, que siempre abre", "Besides Enter, which always opens it")),
+        FOLDER => ("\u{E838}", t("Abrir su carpeta", "Open its folder"), t("Muestra dónde está guardado", "Shows where it is stored")),
+        ADMIN => ("\u{E7EF}", t("Abrir como administrador", "Run as administrator"), t("Solo programas", "Programs only")),
+        COPY => ("\u{E8C8}", t("Copiar la ruta", "Copy the path"), t("O el resultado de la calculadora", "Or the calculator result")),
+        CONFIG => ("\u{E713}", t("Abrir esta configuración", "Open these settings"), t("También con el engranaje", "The gear works too")),
+        POS => ("\u{E7F4}", t("Posición", "Position"), t("O arrastra la barra en la pantalla de arriba", "Or drag the bar on the screen above")),
+        WIDTH => ("", t("Ancho", "Width"), "px"),
+        ROWS => ("", t("Resultados a la vista", "Visible results"), ""),
+        SCALE => ("", t("Tamaño del texto", "Text size"), "%"),
+        LIGHT => ("\u{E708}", t("Tema", "Theme"), t("Colores de la barra", "Colors of the bar")),
+        TOPMOST => ("\u{E840}", t("Siempre encima", "Always on top"), t("La barra se ve por delante de las demás ventanas", "The bar stays in front of other windows")),
+        OUTSIDE => ("\u{E8B0}", t("Cerrar al tocar fuera", "Close when clicking outside"), t("Un clic en cualquier otra parte la cierra", "A click anywhere else closes it")),
+        ONOPEN => ("\u{E8A7}", t("Al abrir algo, la barra…", "When something opens, the bar…"), ""),
+        START => ("\u{E765}", t("Buscar desde el menú Inicio", "Search from the Start menu"), t("Con Inicio abierto, escribe y sale Lince", "With Start open, type and Lince appears")),
+        // Con los dos nombres: quien acabe en el idioma equivocado tiene que poder encontrarlo.
+        _ => ("\u{F2B7}", t("Idioma · Language", "Language · Idioma"), t("El de Windows o el que elijas", "The one Windows uses, or your choice")),
     }
 }
 
 fn options(i: usize) -> &'static [&'static str] {
     match i {
+        POS if english() => &["Bottom", "Center", "Top", "Free"],
         POS => &["Abajo", "Centro", "Arriba", "Libre"],
+        LIGHT if english() => &["Dark", "Light"],
         LIGHT => &["Oscuro", "Claro"],
+        LANG if english() => &["Automatic", "Español", "English"],
+        LANG => &["Automático", "Español", "English"],
+        _ if english() => &["Fades out", "Closes", "Stays"],
         _ => &["Suave", "Al momento", "Se queda"],
     }
 }
@@ -76,7 +89,7 @@ pub fn controls(tab: usize, disks: usize) -> Vec<(Ctl, Rc)> {
             v.push((Ctl::Choice(LIGHT), [M, 414, r, 472]));
         }
         2 => {
-            let list = [Ctl::Choice(ONOPEN), Ctl::Switch(OUTSIDE), Ctl::Switch(START), Ctl::Switch(TOPMOST)];
+            let list = [Ctl::Choice(ONOPEN), Ctl::Switch(OUTSIDE), Ctl::Switch(START), Ctl::Switch(TOPMOST), Ctl::Choice(LANG)];
             v.extend(list.iter().zip(0..).map(|(&c, n)| (c, [M, TOP + n * 64, r, TOP + n * 64 + 58])));
         }
         _ => {
@@ -152,20 +165,20 @@ fn nudge(c: &mut Config, ctl: Ctl, d: i32) -> bool {
 /// Asigna un atajo nuevo; si no puede ser, dice por qué.
 fn set_combo(c: &mut Config, i: usize, combo: i32) -> Result<(), String> {
     if !valid(combo, i == SHOW) {
-        return Err(format!("{} no se puede usar: prueba con Ctrl, Alt o F1-F12 y otra tecla", combo_name(combo)));
+        return Err(tf!("{} no se puede usar: prueba con Ctrl, Alt o F1-F12 y otra tecla", "{} can’t be used: try Ctrl, Alt or F1-F12 with another key", combo_name(combo)));
     }
     if let Some(o) = (SHOW..=CONFIG).find(|&o| o != i && c.0[o] == combo) {
-        return Err(format!("{} ya lo usa «{}»", combo_name(combo), label(o).1));
+        return Err(tf!("{} ya lo usa «{}»", "{} is already used by “{}”", combo_name(combo), label(o).1));
     }
     c.0[i] = combo;
     Ok(())
 }
 
-unsafe fn set_tab(t: usize) {
+unsafe fn set_tab(tab: usize) {
     let s = st();
-    s.tab = t;
+    s.tab = tab;
     s.sel = 0;
-    if TABS[t].1 == "Discos" {
+    if tab == TABS.len() - 1 {
         disk::scan(); // por si alguno falló antes o acaba de desbloquearse
         s.disks = disk::list();
     }
@@ -187,11 +200,11 @@ unsafe fn press(ctl: Ctl, part: usize) {
         Ctl::Tabs => return set_tab(part),
         Ctl::Combo(_) => {
             hook::RECORDING.store(true, Relaxed);
-            return note("Pulsa las teclas nuevas · Esc cancela");
+            return note(t("Pulsa las teclas nuevas · Esc cancela", "Press the new keys · Esc cancels"));
         }
         Ctl::Reset if !armed => {
             s.armed = true;
-            return note("Se borrarán todos tus ajustes: pulsa otra vez para confirmar");
+            return note(t("Se borrarán todos tus ajustes: pulsa otra vez para confirmar", "This erases all your settings: press again to confirm"));
         }
         Ctl::Reset => s.cfg = Config::default(),
         Ctl::Presets => preset(&mut s.cfg, part),
@@ -202,7 +215,7 @@ unsafe fn press(ctl: Ctl, part: usize) {
     }
     changed();
     if ctl == Ctl::Reset {
-        note("Todo como al principio");
+        note(t("Todo como al principio", "Everything is back to its defaults"));
     }
 }
 
@@ -306,7 +319,7 @@ pub unsafe fn recorded(combo: i32) {
     match set_combo(&mut s.cfg, i, combo) {
         Ok(()) => {
             hook::RECORDING.store(false, Relaxed);
-            note(&format!("Guardado: {}", combo_name(combo)));
+            note(&tf!("Guardado: {}", "Saved: {}", combo_name(combo)));
             changed();
         }
         Err(e) => note(&e), // sigue esperando otro
@@ -392,7 +405,7 @@ pub unsafe fn paint(c: &Canvas) {
                         c.round(q, px(6), if on { p.sel } else { p.card });
                     }
                     let color = if on { p.text } else { p.sub };
-                    let (g, name) = TABS[n];
+                    let (g, name) = (TABS[n].0, TABS[n].1[english() as usize]);
                     let w = px(24) + c.width(s.fonts[2], name);
                     let x = (q[0] + q[2] - w) / 2;
                     c.text(s.fonts[4], color, g, [x, q[1], x + px(20), q[3]], MID);
@@ -408,7 +421,7 @@ pub unsafe fn paint(c: &Canvas) {
                 let now = s.cfg.preset();
                 for (n, q) in parts(ctl, rc).iter().enumerate() {
                     let [l, t, r, b] = q.map(px);
-                    let (name, about, keys) = &PRESETS[n];
+                    let (name, about, keys) = (PRESETS[n].0[english() as usize], PRESETS[n].1[english() as usize], PRESETS[n].2);
                     let on = now == Some(n);
                     let edge = if on { acc } else { p.line };
                     c.frame([l, t, r, b], px(6), edge, if hot(n) { p.sel } else { p.card });
@@ -430,7 +443,7 @@ pub unsafe fn paint(c: &Canvas) {
                 card(hot(0), focus || rec);
                 caption(c, label(f), r, r[0] + px(380));
                 if rec {
-                    c.text(small, acc, "Pulsa las teclas nuevas…", [r[0], r[1], end, r[3]], MID | DT_RIGHT);
+                    c.text(small, acc, t("Pulsa las teclas nuevas…", "Press the new keys…"), [r[0], r[1], end, r[3]], MID | DT_RIGHT);
                 } else {
                     c.text(s.fonts[4], if hot(0) { p.text } else { p.line }, "\u{E70F}", [end - px(16), r[1], end, r[3]], MID | DT_RIGHT);
                     keycaps(c, s.cfg.0[f], end - px(28), mid, 24);
@@ -460,7 +473,11 @@ pub unsafe fn paint(c: &Canvas) {
                     text.0 = "\u{E706}";
                 }
                 if f == ONOPEN {
-                    text.2 = ["Avisa y se desvanece en un segundo", "Desaparece en el acto", "Sigue ahí hasta que la cierres"][s.cfg.0[f] as usize];
+                    text.2 = [
+                        t("Avisa y se desvanece en un segundo", "Tells you and fades out in a second"),
+                        t("Desaparece en el acto", "Disappears at once"),
+                        t("Sigue ahí hasta que la cierres", "Stays until you close it"),
+                    ][s.cfg.0[f] as usize];
                 }
                 caption(c, text, r, q[0][0] - px(8));
                 c.frame([q[0][0], q[0][1], q[q.len() - 1][2], q[0][3]], px(6), p.line, p.bg);
@@ -488,14 +505,14 @@ pub unsafe fn paint(c: &Canvas) {
                 let on = !(s.cfg.0[SKIP] >> (d.letter as u32 - 'A' as u32) & 1 == 1);
                 let count = VOLS.read().unwrap().iter().find(|v| v.letter == d.letter).map(|v| v.live);
                 let state = match count {
-                    _ if !on => "No se busca aquí y su índice no ocupa nada".into(),
-                    Some(n) => format!("{} archivos y carpetas · {}", thousands(n), d.fs),
-                    None if disk::active(d.letter) => "Leyendo el disco…".into(),
-                    None => "No se pudo leer. Vuelve a esta pestaña para reintentarlo".into(),
+                    _ if !on => t("No se busca aquí y su índice no ocupa nada", "Not searched; its index takes no space").into(),
+                    Some(n) => tf!("{} archivos y carpetas · {}", "{} files and folders · {}", thousands(n, english()), d.fs),
+                    None if disk::active(d.letter) => t("Leyendo el disco…", "Reading the drive…").into(),
+                    None => t("No se pudo leer. Vuelve a esta pestaña para reintentarlo", "Couldn’t read it. Come back to this tab to try again").into(),
                 };
                 let name = match d.name.as_str() {
-                    "" if d.removable => "Disco extraíble",
-                    "" => "Disco local",
+                    "" if d.removable => t("Disco extraíble", "Removable drive"),
+                    "" => t("Disco local", "Local drive"),
                     n => n,
                 };
                 let glyph = if d.removable { "\u{E88E}" } else { "\u{EDA2}" };
@@ -506,13 +523,13 @@ pub unsafe fn paint(c: &Canvas) {
                 if hot(0) || focus || s.armed {
                     c.frame(r, px(4), if focus || s.armed { acc } else { p.line }, p.card);
                 }
-                c.text(small, if hot(0) || s.armed { p.text } else { p.sub }, if s.armed { "Confirmar" } else { "Restablecer todo" }, r, MID | DT_CENTER);
+                c.text(small, if hot(0) || s.armed { p.text } else { p.sub }, if s.armed { t("Confirmar", "Confirm") } else { t("Restablecer todo", "Reset everything") }, r, MID | DT_CENTER);
             }
         }
     }
     let (y, r) = (px(H - FOOT), px(W));
     c.round([0, y, r, y + 1], 0, p.line);
-    let hint = if s.note.is_empty() { "Los cambios se aplican solos · Esc vuelve a buscar" } else { &s.note };
+    let hint = if s.note.is_empty() { t("Los cambios se aplican solos · Esc vuelve a buscar", "Changes apply by themselves · Esc goes back to searching") } else { &s.note };
     c.text(small, if s.note.is_empty() { p.sub } else { p.text }, hint, [px(M), y, r - px(M + 140), px(H)], MID | DT_END_ELLIPSIS);
 }
 
@@ -545,16 +562,16 @@ unsafe fn paint_screen(c: &Canvas, rc: Rc) {
     if s.grab.is_none() {
         // Donde haya más sitio: encima o debajo de la barra.
         let y = if b[1] - q[1] > q[3] - b[3] { (q[1] + b[1]) / 2 } else { (b[3] + q[3]) / 2 } - px(9);
-        c.text(s.fonts[2], p.sub, "Arrastra la barra a donde la quieras", [q[0], y, q[2], y + px(18)], MID | DT_CENTER);
+        c.text(s.fonts[2], p.sub, t("Arrastra la barra a donde la quieras", "Drag the bar wherever you want it"), [q[0], y, q[2], y + px(18)], MID | DT_CENTER);
     }
 }
 
-fn thousands(n: usize) -> String {
+fn thousands(n: usize, comma: bool) -> String {
     let s = n.to_string();
     let mut o = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            o.push('.');
+            o.push(if comma { ',' } else { '.' });
         }
         o.push(c);
     }
@@ -583,11 +600,11 @@ mod tests {
         }
         // Cada ajuste visible aparece una sola vez.
         let all: Vec<Ctl> = (0..TABS.len()).flat_map(|t| controls(t, 0)).map(|c| c.0).collect();
-        for i in SHOW..=START {
+        for i in SHOW..=LANG {
             let n = all.iter().filter(|c| matches!(c, Ctl::Combo(f) | Ctl::Slider(f) | Ctl::Choice(f) | Ctl::Switch(f) if *f == i)).count();
             assert_eq!(n, 1, "{}", FIELDS[i].0);
         }
-        for i in [POS, LIGHT, ONOPEN] {
+        for i in [POS, LIGHT, ONOPEN, LANG] {
             assert_eq!(options(i).len() as i32, FIELDS[i].3 + 1);
         }
     }
@@ -611,6 +628,6 @@ mod tests {
         assert!(set_combo(&mut c, OPEN, b'D' as i32).is_err());
         assert!(set_combo(&mut c, OPEN, CTRL | b'F' as i32).is_ok());
         assert_eq!(c.preset(), None);
-        assert_eq!((thousands(7), thousands(1234), thousands(1234567)), ("7".into(), "1.234".into(), "1.234.567".into()));
+        assert_eq!((thousands(7, false), thousands(1234, true), thousands(1234567, false)), ("7".into(), "1,234".into(), "1.234.567".into()));
     }
 }

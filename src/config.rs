@@ -1,6 +1,7 @@
 //! Ajustes: un arreglo de enteros en memoria y un `lince.ini` junto al exe
 //! (en Archivos de programa: solo un administrador puede cambiarlo).
 
+use crate::lang::{t, tf};
 use std::path::PathBuf;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_CHAR};
 
@@ -26,11 +27,13 @@ pub const TOPMOST: usize = 11;
 pub const OUTSIDE: usize = 12;
 pub const ONOPEN: usize = 13;
 pub const START: usize = 14;
+/// 0 = el idioma de Windows, 1 = español, 2 = inglés.
+pub const LANG: usize = 15;
 /// Con POS = MANUAL: centro horizontal y borde superior, en diezmilésimas de la pantalla.
-pub const X: usize = 15;
-pub const Y: usize = 16;
+pub const X: usize = 16;
+pub const Y: usize = 17;
 /// Discos que no se indexan: un bit por letra.
-pub const SKIP: usize = 17;
+pub const SKIP: usize = 18;
 
 pub const MANUAL: i32 = 3;
 // Valores de ONOPEN.
@@ -38,7 +41,7 @@ pub const SOFT: i32 = 0;
 pub const STAY: i32 = 2;
 
 /// (clave en lince.ini, valor inicial, mínimo, máximo)
-pub const FIELDS: [(&str, i32, i32, i32); 18] = [
+pub const FIELDS: [(&str, i32, i32, i32); 19] = [
     ("atajo_mostrar", WIN | b'S' as i32, 0, 0xFFF),
     ("atajo_abrir", CTRL | 0x20, 0, 0xFFF), // además de Intro
     ("atajo_carpeta", CTRL | 0x0D, 0, 0xFFF),
@@ -54,26 +57,27 @@ pub const FIELDS: [(&str, i32, i32, i32); 18] = [
     ("cerrar_al_tocar_fuera", 1, 0, 1),
     ("al_abrir", SOFT, 0, 2), // suave, al momento o se queda
     ("escribir_con_inicio_abierto", 1, 0, 1),
+    ("idioma", 0, 0, 2),
     ("x", 5000, 0, 10000),
     ("y", 5000, 0, 10000),
     ("discos_sin_indexar", 0, 0, (1 << 26) - 1),
 ];
 
-/// Preajustes: (nombre, explicación, atajos SHOW..=CONFIG).
-pub const PRESETS: [(&str, &str, [i32; CONFIG + 1]); 3] = [
+/// Preajustes: (nombre, explicación, atajos SHOW..=CONFIG); los textos, en español y en inglés.
+pub const PRESETS: [([&str; 2], [&str; 2], [i32; CONFIG + 1]); 3] = [
     (
-        "Clásico",
-        "Win+S para buscar y combinaciones con Intro",
+        ["Clásico", "Classic"],
+        ["Win+S para buscar y combinaciones con Intro", "Win+S to search and combinations with Enter"],
         [WIN | b'S' as i32, CTRL | 0x20, CTRL | 0x0D, CTRL | SHIFT | 0x0D, CTRL | b'C' as i32, CTRL | 0xBC],
     ),
     (
-        "Mano izquierda",
-        "Todo con la izquierda; la derecha sigue en el ratón",
+        ["Mano izquierda", "Left hand"],
+        ["Todo con la izquierda; la derecha sigue en el ratón", "All with your left hand; the right stays on the mouse"],
         [ALT | 0x20, CTRL | 0x20, CTRL | b'D' as i32, CTRL | b'E' as i32, CTRL | b'C' as i32, CTRL | b'G' as i32],
     ),
     (
-        "Fila central",
-        "J abre, K carpeta, L administrador: sin mover las manos",
+        ["Fila central", "Home row"],
+        ["J abre, K carpeta, L administrador: sin mover las manos", "J opens, K folder, L administrator: hands stay put"],
         [ALT | 0x20, CTRL | b'J' as i32, CTRL | b'K' as i32, CTRL | b'L' as i32, CTRL | b'C' as i32, CTRL | 0xBC],
     ),
 ];
@@ -95,7 +99,7 @@ impl Config {
     }
 
     /// Lo que falte, sobre o esté mal escrito se queda en su valor inicial.
-    fn parse(text: &str) -> Config {
+    pub fn parse(text: &str) -> Config {
         let mut c = Config::default();
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -112,7 +116,7 @@ impl Config {
         PRESETS.iter().position(|p| self.0[..=CONFIG] == p.2)
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         FIELDS.iter().zip(self.0).map(|(f, v)| format!("{}={v}\r\n", f.0)).collect()
     }
 
@@ -141,14 +145,14 @@ pub fn valid(c: i32, global: bool) -> bool {
     }
 }
 
-/// Nombre del atajo en español: "Ctrl+Mayús+Intro".
+/// Nombre del atajo: "Ctrl+Mayús+Intro".
 pub fn combo_name(c: i32) -> String {
     combo_keys(c).join("+")
 }
 
 /// Teclas del atajo, una a una.
 pub fn combo_keys(c: i32) -> Vec<String> {
-    let mods = [(WIN, "Win"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Mayús")];
+    let mods = [(WIN, "Win"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, t("Mayús", "Shift"))];
     let mut v: Vec<String> = mods.iter().filter(|m| c & m.0 != 0).map(|m| m.1.into()).collect();
     v.push(key_name(c & 0xFF));
     v
@@ -156,23 +160,23 @@ pub fn combo_keys(c: i32) -> Vec<String> {
 
 fn key_name(vk: i32) -> String {
     let named = match vk {
-        0x08 => "Retroceso",
+        0x08 => t("Retroceso", "Backspace"),
         0x09 => "Tab",
-        0x0D => "Intro",
-        0x13 => "Pausa",
+        0x0D => t("Intro", "Enter"),
+        0x13 => t("Pausa", "Pause"),
         0x1B => "Esc",
-        0x20 => "Espacio",
-        0x21 => "RePág",
-        0x22 => "AvPág",
-        0x23 => "Fin",
-        0x24 => "Inicio",
+        0x20 => t("Espacio", "Space"),
+        0x21 => t("RePág", "PgUp"),
+        0x22 => t("AvPág", "PgDn"),
+        0x23 => t("Fin", "End"),
+        0x24 => t("Inicio", "Home"),
         0x25 => "←",
         0x26 => "↑",
         0x27 => "→",
         0x28 => "↓",
-        0x2C => "ImprPant",
+        0x2C => t("ImprPant", "PrtScn"),
         0x2D => "Insert",
-        0x2E => "Supr",
+        0x2E => t("Supr", "Del"),
         0x60..=0x69 => return format!("Num {}", vk - 0x60),
         0x70..=0x87 => return format!("F{}", vk - 0x6F),
         _ => "",
@@ -183,7 +187,7 @@ fn key_name(vk: i32) -> String {
     // Letras, números y signos: lo que escribe esa tecla en el teclado actual.
     match char::from_u32(unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_CHAR) } & 0xFFFF) {
         Some(ch) if ch > ' ' => ch.into(),
-        _ => format!("tecla {vk}"),
+        _ => tf!("tecla {vk}", "key {vk}"),
     }
 }
 
@@ -205,8 +209,8 @@ mod tests {
         assert!(!valid(CTRL | b'C' as i32, true) && !valid(CTRL | b'V' as i32, false) && !valid(ALT | 0x73, true));
         assert_eq!(d.preset(), Some(0));
         for p in &PRESETS {
-            assert!((SHOW..=CONFIG).all(|i| valid(p.2[i], i == SHOW)), "{}", p.0);
-            assert!((0..p.2.len()).all(|i| !p.2[..i].contains(&p.2[i])), "{}: atajo repetido", p.0);
+            assert!((SHOW..=CONFIG).all(|i| valid(p.2[i], i == SHOW)), "{}", p.0[0]);
+            assert!((0..p.2.len()).all(|i| !p.2[..i].contains(&p.2[i])), "{}: atajo repetido", p.0[0]);
         }
         assert!(!valid(SHIFT | 0x41, true) && !valid(WIN | 0x4C, true) && !valid(CTRL, true));
         assert_eq!(combo_name(d.0[SHOW]), "Win+S");

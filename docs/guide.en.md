@@ -11,8 +11,6 @@
 - [Building](#building)
 - [Limits](#limits)
 
-The app's interface is in Spanish, so this guide gives the Spanish label next to each setting.
-
 ## Searching
 
 Press **Win+S**, or open the Start menu and start typing.
@@ -27,9 +25,7 @@ Press **Win+S**, or open the Start menu and start typing.
 | `wifi` | Windows settings and tools |
 | `(1.5+1)x2` | The result; Enter copies it |
 
-Each result has its own icon, the same one File Explorer shows. The label on the right says what it is, in Spanish: *Aplicación* (app), *Programa* (program), *Carpeta* (folder), *Archivo PDF* (PDF file), *Configuración* (setting) and so on.
-
-Windows settings are listed by their Spanish names, so search for those by the Spanish word.
+Each result has its own icon, the same one File Explorer shows. The label on the right says what it is: App, Program, Folder, PDF file, Settings and so on.
 
 ## Keys and mouse
 
@@ -57,11 +53,11 @@ You can change the shortcuts in bold.
 
 Open them with the gear, with <kbd>Ctrl</kbd> + <kbd>,</kbd> or by searching for "lince". Every change applies at once. The keyboard works too: ↑ ↓ to move, ← → to change a value, Enter to press and Esc to go back.
 
-### Shortcuts (*Atajos*)
+### Shortcuts
 
 There are three presets, designed to keep your fingers close together:
 
-| | Classic (*Clásico*) | Left hand (*Mano izquierda*) | Home row (*Fila central*) |
+| | Classic | Left hand | Home row |
 |---|---|---|---|
 | Show the bar | Win+S | Alt+Space | Alt+Space |
 | Open | Ctrl+Space | Ctrl+Space | Ctrl+J |
@@ -74,18 +70,19 @@ There are three presets, designed to keep your fingers close together:
 
 To change one shortcut, click its row and press the new keys. Lince tells you if they are already taken, and refuses the ones that would break other programs, such as Ctrl+C to show the bar or Alt+F4.
 
-### Appearance (*Aspecto*)
+### Appearance
 
 - A miniature screen shows where the bar will be. Drag it to the place you want.
-- Sliders for the width (*Ancho*), the number of visible results (*Resultados a la vista*) and the text size (*Tamaño del texto*).
-- Position (*Posición*): bottom, center, top or free. Theme (*Tema*): dark or light.
+- Sliders for the width, the number of visible results and the text size.
+- Position (bottom, center, top or free) and dark or light theme.
 
-### Behavior (*Comportamiento*)
+### Behavior
 
-- **When something opens, the bar…** (*Al abrir algo, la barra…*) fades out (*Suave*, the default), closes at once (*Al momento*) or stays (*Se queda*).
-- **Close when clicking outside** (*Cerrar al tocar fuera*), **search from the Start menu** (*Buscar desde el menú Inicio*) and **always on top** (*Siempre encima*) are on by default. You can turn them off.
+- **When something opens, the bar…** fades out (the default), closes at once or stays.
+- **Close when clicking outside**, **search from the Start menu** and **always on top** are on by default. You can turn them off.
+- **Language:** automatic (Spanish if Windows is in Spanish, English in any other case), Spanish or English. It changes at once.
 
-### Drives (*Discos*)
+### Drives
 
 Choose which ones to search. The index of a drive that is turned off takes no space.
 
@@ -142,9 +139,15 @@ To measure it on your PC, run this as administrator in the folder where `lince.e
 
 ## Installation in detail
 
-`instalar.ps1` ("install") copies `lince.exe` to `Program Files\Lince` and creates the scheduled task `\Lince\Lince`, which starts it when you sign in, with administrator rights. Updating keeps `lince.ini`.
+`LinceSetup.exe` is a single file and does not download anything. When you press the button, it asks Windows for administrator permission and then:
 
-`desinstalar.ps1` ("uninstall") closes Lince and deletes the task and the folder, including your settings.
+- copies the program to `Program Files\Lince`;
+- creates the scheduled task `\Lince\Lince`, which starts it when you sign in, with administrator rights;
+- adds Lince to Installed apps in Windows Settings, so that you can remove it from there.
+
+The installer starts in the language of Windows. If you choose the other one at the top, Lince will use it too. Updating keeps your settings (`lince.ini`).
+
+Uninstalling closes Lince and deletes the program, its settings, the task and the entry in Installed apps. One last file, which is still in use at that moment, is deleted by Windows the next time you restart.
 
 ## Building
 
@@ -155,7 +158,13 @@ cargo build --release
 cargo test --release
 ```
 
-Then run `instalar.ps1` as administrator: it uses the `lince.exe` you have just built.
+To install the version you have just built, open its installer:
+
+```powershell
+.\target\release\lince.exe --instalar
+```
+
+`LinceSetup.exe` is that same `lince.exe` with another name: when its name contains "setup", it opens as the installer.
 
 With MSVC, the icon is not included in the executable. To change the icon, edit `recursos/icono.py` and run it; it needs Python and Pillow.
 
@@ -169,4 +178,4 @@ Code comments are in Spanish.
 - A drive that is not NTFS takes longer to read the first time, because its folders have to be walked.
 - It has been tested on Windows 11 with one monitor and NTFS, exFAT and FAT32 drives. The code allows for Windows 10, several monitors and ReFS, but they have not been tested.
 - With Alt+Space as a shortcut, window system menus and other launchers that use that combination stop receiving it.
-- The interface is only in Spanish.
+- The interface is only in English and Spanish.

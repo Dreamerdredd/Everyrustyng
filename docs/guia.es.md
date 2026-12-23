@@ -80,6 +80,7 @@ Para cambiar un atajo, pulsa su fila y después las teclas nuevas. Lince avisa s
 
 - **Al abrir algo, la barra…** se va con suavidad (así viene), se cierra al momento o se queda.
 - **Cerrar al tocar fuera**, **buscar desde el menú Inicio** y **siempre encima** vienen encendidos y se pueden apagar.
+- **Idioma:** automático (español si Windows está en español, inglés en cualquier otro caso), español o inglés. Cambia al momento.
 
 ### Discos
 
@@ -138,9 +139,15 @@ Para medirlo en tu PC, ejecuta esto como administrador en la carpeta de `lince.e
 
 ## Instalación en detalle
 
-`instalar.ps1` copia `lince.exe` a `Archivos de programa\Lince` y crea la tarea programada `\Lince\Lince`, que lo abre al iniciar sesión con privilegios de administrador. Al actualizar conserva `lince.ini`.
+`LinceSetup.exe` es un solo archivo y no descarga nada. Al pulsar el botón, pide a Windows permiso de administrador y después:
 
-`desinstalar.ps1` cierra Lince y borra la tarea y la carpeta, con los ajustes incluidos.
+- copia el programa a `Archivos de programa\Lince`;
+- crea la tarea programada `\Lince\Lince`, que lo abre al iniciar sesión con permisos de administrador;
+- añade Lince a las aplicaciones instaladas de Windows, para que puedas quitarlo desde ahí.
+
+El instalador sale en el idioma de Windows. Si eliges el otro arriba, Lince también lo usará. Al actualizar se conservan tus ajustes (`lince.ini`).
+
+Al desinstalar, se cierra Lince y se borran el programa, sus ajustes, la tarea y la ficha de aplicaciones instaladas. Queda un último archivo, que en ese momento está en uso: lo borra Windows la próxima vez que reinicies.
 
 ## Compilar
 
@@ -151,7 +158,13 @@ cargo build --release
 cargo test --release
 ```
 
-Después ejecuta `instalar.ps1` como administrador: usa el `lince.exe` recién compilado.
+Para instalar la versión que acabas de compilar, abre su instalador:
+
+```powershell
+.\target\release\lince.exe --instalar
+```
+
+`LinceSetup.exe` es ese mismo `lince.exe` con otro nombre: si el nombre contiene «setup», se abre como instalador.
 
 Con MSVC el icono no se incluye en el ejecutable. Para cambiar el icono, edita `recursos/icono.py` y ejecútalo; necesita Python y Pillow.
 
@@ -165,4 +178,4 @@ Los comentarios del código están en español.
 - Un disco que no es NTFS tarda más en leerse la primera vez, porque hay que recorrer sus carpetas.
 - Está probado en Windows 11, con un solo monitor y discos NTFS, exFAT y FAT32. Windows 10, varios monitores y ReFS están previstos en el código, pero sin probar.
 - Con Alt+Espacio como atajo, el menú de sistema de las ventanas y otros lanzadores que usen esa combinación dejan de recibirla.
-- La interfaz solo está en español.
+- La interfaz solo está en español e inglés.

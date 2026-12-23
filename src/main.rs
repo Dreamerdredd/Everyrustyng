@@ -1,7 +1,8 @@
 //! Lince: buscador ligero para Windows.
 //! Uso: lince.exe            (normal; necesita administrador para leer los discos)
 //!      lince.exe --stats F  (indexa, mide memoria y velocidad, escribe el informe en F)
-//!      lince.exe --ayudante (interno: lo abre el propio Lince, ver helper.rs)
+//!      lince.exe --instalar (o llamarse LinceSetup.exe) y --desinstalar: ver setup.rs
+//!      lince.exe --ayudante y --hacer (internos: los abre el propio Lince)
 #![windows_subsystem = "windows"]
 
 mod apps;
@@ -16,13 +17,16 @@ mod hook;
 #[cfg(target_env = "gnu")]
 mod icon;
 mod index;
+mod lang;
 mod ntfs;
 mod panel;
 mod settings;
+mod setup;
 mod ui;
 mod walk;
 mod wide;
 
+use lang::tf;
 use std::ptr::null;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::RwLock;
@@ -49,6 +53,16 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 3 && args[1] == "--stats" {
         return stats(&args[2]);
+    }
+    if args.len() > 2 && args[1] == "--hacer" {
+        std::process::exit(setup::work(&args[2..]) as i32);
+    }
+    let named_setup = std::env::current_exe().is_ok_and(|p| p.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("setup")));
+    match args.get(1).map(String::as_str) {
+        Some("--desinstalar") => return setup::window(true),
+        Some("--instalar") => return setup::window(false),
+        None if named_setup => return setup::window(false),
+        _ => {}
     }
     if args.len() == 4 && args[1] == "--ayudante" {
         return helper::main(args[2].parse().unwrap_or(0), args[3] == "1");
@@ -109,15 +123,17 @@ fn mem() -> (usize, usize) {
 }
 
 fn stats(out: &str) {
+    lang::set(config::Config::load().0[config::LANG]);
     let mut r = Vec::new();
     let t0 = Instant::now();
     for d in disk::list() {
         let (l, t) = (d.letter, Instant::now());
         match disk::load(0, l) {
             Ok((v, src)) => {
-                r.push(format!(
-                    "{l}: {} {} entradas, {} huecos MFT, nombres {} KB, indice {} KB, {:?}",
-                    if matches!(src, disk::Source::Ntfs(_)) { "tabla NTFS," } else { "carpetas," },
+                r.push(tf!(
+                    "{l}: {} {} entradas, {} huecos MFT, nombres {} KB, índice {} KB, {:?}",
+                    "{l}: {} {} entries, {} MFT slots, names {} KB, index {} KB, {:?}",
+                    if matches!(src, disk::Source::Ntfs(_)) { lang::t("tabla NTFS,", "NTFS table,") } else { lang::t("carpetas,", "folders,") },
                     v.live,
                     v.slots(),
                     v.name_bytes() / 1024,
@@ -129,19 +145,19 @@ fn stats(out: &str) {
             Err(e) => r.push(format!("{l}: error {e}")),
         }
     }
-    r.push(format!("indexado total: {:?}", t0.elapsed()));
+    r.push(tf!("indexado total: {:?}", "total indexing: {:?}", t0.elapsed()));
     *APPS.write().unwrap() = apps::enumerate();
     r.push(format!("apps: {}", APPS.read().unwrap().len()));
     let (p, ws) = mem();
-    r.push(format!("tras indexar: privada {} KB, conjunto de trabajo {} KB", p / 1024, ws / 1024));
+    r.push(tf!("tras indexar: privada {} KB, conjunto de trabajo {} KB", "after indexing: private {} KB, working set {} KB", p / 1024, ws / 1024));
     for q in ["chrome", "a", "musica", "*.pdf", "steam", "system32\\ notepad", "2+3*4", "wifi", "vsc", "index.js"] {
         let t = Instant::now();
         let items = ui::search(q);
         let first = items.first().map(|i| format!("{} | {}", i.title, i.sub)).unwrap_or_default();
-        r.push(format!("'{q}': {} resultados en {:?}; 1o: {first}", items.len(), t.elapsed()));
+        r.push(tf!("'{q}': {} resultados en {:?}; 1.º: {first}", "'{q}': {} results in {:?}; 1st: {first}", items.len(), t.elapsed()));
     }
     trim();
     let (p, ws) = mem();
-    r.push(format!("tras vaciar: privada {} KB, conjunto de trabajo {} KB", p / 1024, ws / 1024));
+    r.push(tf!("tras vaciar: privada {} KB, conjunto de trabajo {} KB", "after trimming: private {} KB, working set {} KB", p / 1024, ws / 1024));
     let _ = std::fs::write(out, r.join("\r\n"));
 }

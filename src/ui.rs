@@ -5,16 +5,16 @@ use crate::fold::fold;
 use crate::helper::{self, Helper};
 use crate::index::{Query, Scratch, TopK};
 use crate::draw::{Canvas, Rc};
+use crate::lang::{t, tf};
 use crate::panel;
-use crate::settings::SETTINGS;
 use crate::wide::{from_wide, w};
-use crate::{calc, disk, hook, APPS, FAILED, PENDING, UI_HWND, VOLS};
+use crate::{calc, disk, hook, lang, settings, APPS, FAILED, PENDING, UI_HWND, VOLS};
 use std::os::windows::process::CommandExt;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::{DwmGetColorizationColor, DwmSetWindowAttribute};
+use crate::dll::{DwmGetColorizationColor, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData, COPYDATASTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,6 +31,7 @@ pub const WM_APP_CHAR: u32 = WM_APP + 2;
 pub const WM_APP_INDEX: u32 = WM_APP + 3;
 pub const WM_APP_COMBO: u32 = WM_APP + 4; // wparam: atajo pulsado mientras se graba
 pub const WM_APP_ICON: u32 = WM_APP + 5; // wparam: icono; lparam: número de petición
+pub const CLASS: &str = "LinceBuscador";
 /// Destino especial que abre el panel de configuración.
 pub const OWN_SETTINGS: &str = "lince:";
 const T_REST: usize = 1;
@@ -49,7 +50,7 @@ const TAG: i32 = 136;
 const BUTTON: i32 = 40;
 const EDGE: i32 = 6;
 
-const fn rgb(r: u32, g: u32, b: u32) -> u32 {
+pub const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | g << 8 | b << 16
 }
 
@@ -66,7 +67,7 @@ pub struct Pal {
     pub hint: u32,   // texto guía del cuadro vacío
     pub strong: u32, // acento si el de Windows no se ve
 }
-const DARK: Pal = Pal {
+pub const DARK: Pal = Pal {
     bg: rgb(32, 32, 32),
     card: rgb(40, 40, 40),
     sel: rgb(50, 50, 50),
@@ -129,17 +130,17 @@ fn has_ext(name: &str, list: &[&str]) -> bool {
 /// Etiqueta de tipo a la derecha de cada resultado.
 fn tag(it: &Item) -> String {
     match it.kind {
-        Kind::Calc => "Calculadora".into(),
-        Kind::App => "Aplicación".into(),
-        Kind::Setting => "Configuración".into(),
-        Kind::Folder => "Carpeta".into(),
+        Kind::Calc => t("Calculadora", "Calculator").into(),
+        Kind::App => t("Aplicación", "App").into(),
+        Kind::Setting => t("Configuración", "Settings").into(),
+        Kind::Folder => t("Carpeta", "Folder").into(),
         Kind::File => match ext(&it.title).map(|e| e.to_ascii_lowercase()) {
-            Some(e) if e == "exe" || e == "com" => "Programa".into(),
-            Some(e) if e == "msi" => "Instalador".into(),
-            Some(e) if e == "lnk" || e == "url" => "Acceso directo".into(),
+            Some(e) if e == "exe" || e == "com" => t("Programa", "Program").into(),
+            Some(e) if e == "msi" => t("Instalador", "Installer").into(),
+            Some(e) if e == "lnk" || e == "url" => t("Acceso directo", "Shortcut").into(),
             Some(e) if e == "bat" || e == "cmd" || e == "ps1" => "Script".into(),
-            Some(e) if e.len() <= 5 => format!("Archivo {}", e.to_ascii_uppercase()),
-            _ => "Archivo".into(),
+            Some(e) if e.len() <= 5 => tf!("Archivo {}", "{} file", e.to_ascii_uppercase()),
+            _ => t("Archivo", "File").into(),
         },
     }
 }
@@ -195,14 +196,11 @@ pub fn search(q: &str) -> Vec<Item> {
             items.push(item(Kind::App, a.name.clone(), String::new(), a.target.clone()));
         }
     }
-    let mut sc: Vec<(i32, usize)> = SETTINGS
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (name, keys, _))| query.score_text(&fold(&format!("{name} {keys}"))).map(|s| (s, i)))
+    let mut sc: Vec<_> = settings::all()
+        .filter_map(|(name, keys, target)| query.score_text(&fold(&format!("{name} {keys}"))).map(|s| (s, name, target)))
         .collect();
     sc.sort_by(|a, b| b.0.cmp(&a.0));
-    for &(_, i) in sc.iter().take(3) {
-        let (name, _, target) = SETTINGS[i];
+    for &(_, name, target) in sc.iter().take(3) {
         if items.iter().any(|it| it.title == name) {
             continue; // ya salió como aplicación (Panel de control)
         }
@@ -307,7 +305,7 @@ fn cfg(i: usize) -> i32 {
     st().cfg.0[i]
 }
 
-unsafe fn font(face: &str, size: i32, weight: i32) -> HFONT {
+pub unsafe fn font(face: &str, size: i32, weight: i32) -> HFONT {
     let mut lf: LOGFONTW = std::mem::zeroed();
     lf.lfHeight = -size;
     lf.lfWeight = weight;
@@ -320,7 +318,7 @@ unsafe fn font(face: &str, size: i32, weight: i32) -> HFONT {
 }
 
 /// La primera letra si este Windows la tiene; si no, la segunda (las primeras son de Windows 11).
-unsafe fn face(new: &'static str, old: &'static str) -> &'static str {
+pub unsafe fn face(new: &'static str, old: &'static str) -> &'static str {
     let (dc, f) = (GetDC(null_mut()), font(new, 12, 400));
     let prev = SelectObject(dc, f);
     let mut b = [0u16; 32];
@@ -345,9 +343,9 @@ pub unsafe fn set_look() {
         let a = s.mi.rcWork;
         s.dpi = s.dpi.min((a.bottom - a.top) * 96 / panel::H).min((a.right - a.left) * 96 / panel::W);
     }
-    let t = face("Segoe UI Variable Text", "Segoe UI");
+    let f = face("Segoe UI Variable Text", "Segoe UI");
     let g = face("Segoe Fluent Icons", "Segoe MDL2 Assets");
-    s.fonts = [font(t, px(18), 400), font(t, px(15), 600), font(t, px(12), 400), font(g, px(17), 400), font(g, px(14), 400)];
+    s.fonts = [font(f, px(18), 400), font(f, px(15), 600), font(f, px(12), 400), font(g, px(17), 400), font(g, px(14), 400)];
     let light = cfg(config::LIGHT) == 1;
     s.pal = if light { &LIGHT } else { &DARK };
     s.bg = CreateSolidBrush(s.pal.bg);
@@ -359,6 +357,7 @@ pub unsafe fn set_look() {
 
 /// Pone en marcha los ajustes: atajos, discos, aspecto y tamaño.
 unsafe fn apply() {
+    lang::set(cfg(config::LANG));
     hook::HOTKEY.store(cfg(config::SHOW), Relaxed);
     hook::START_TYPING.store(cfg(config::START) == 1, Relaxed);
     crate::set_skip(cfg(config::SKIP) as u32);
@@ -369,7 +368,7 @@ unsafe fn apply() {
 pub unsafe fn changed() {
     apply();
     if !st().cfg.save() {
-        note("No se pudo guardar la configuración: el cambio dura hasta cerrar Lince");
+        note(t("No se pudo guardar la configuración: el cambio dura hasta cerrar Lince", "Couldn’t save the settings: the change lasts until Lince closes"));
     }
 }
 
@@ -386,7 +385,7 @@ pub fn run(cfg: Config) {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinst = GetModuleHandleW(null());
-        let cls = w("LinceBuscador");
+        let cls = w(CLASS);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -674,11 +673,11 @@ unsafe fn refresh(keep: bool) {
     s.status = if empty || !s.items.is_empty() {
         None
     } else if PENDING.load(Relaxed) > 0 {
-        Some("Leyendo los discos por primera vez…")
+        Some(t("Leyendo los discos por primera vez…", "Reading your drives for the first time…"))
     } else if FAILED.load(Relaxed) > 0 && VOLS.read().unwrap().is_empty() {
-        Some("Sin acceso a los discos: Lince debe ejecutarse como administrador")
+        Some(t("Sin acceso a los discos: Lince debe ejecutarse como administrador", "No access to your drives: Lince must run as administrator"))
     } else {
-        Some("Sin resultados. Prueba con menos letras o con otra palabra.")
+        Some(t("Sin resultados. Prueba con menos letras o con otra palabra.", "No results. Try fewer letters or another word."))
     };
     let same = old.get(s.sel).filter(|_| keep).and_then(|o| s.items.iter().position(|i| i.target == o.target));
     s.sel = same.unwrap_or(0);
@@ -819,7 +818,7 @@ unsafe fn dragged() {
 }
 
 /// Carpeta de Windows. Se pregunta al sistema: las variables de entorno las puede cambiar cualquiera.
-fn windows_dir() -> String {
+pub fn windows_dir() -> String {
     let mut dir = [0u16; 260];
     unsafe { GetWindowsDirectoryW(dir.as_mut_ptr(), 260) };
     from_wide(&dir)
@@ -833,8 +832,8 @@ fn open(target: &str, select: bool) {
     let _ = std::process::Command::new(windows_dir() + "\\explorer.exe").raw_arg(arg).spawn();
 }
 
-unsafe fn copy_text(t: &str) -> bool {
-    let v = w(t);
+unsafe fn copy_text(text: &str) -> bool {
+    let v = w(text);
     if OpenClipboard(st().hwnd) == 0 {
         return false;
     }
@@ -875,10 +874,10 @@ fn buttons(it: &Item) -> &'static [Act] {
 /// (icono, texto, atajo)
 fn describe(a: Act) -> (&'static str, &'static str, usize) {
     match a {
-        Act::Open => ("", "Abrir", config::OPEN),
-        Act::Folder => ("\u{E838}", "Abrir su carpeta", config::FOLDER),
-        Act::Admin => ("\u{E7EF}", "Abrir como administrador", config::ADMIN),
-        Act::Copy => ("\u{E8C8}", "Copiar", config::COPY),
+        Act::Open => ("", t("Abrir", "Open"), config::OPEN),
+        Act::Folder => ("\u{E838}", t("Abrir su carpeta", "Open its folder"), config::FOLDER),
+        Act::Admin => ("\u{E7EF}", t("Abrir como administrador", "Run as administrator"), config::ADMIN),
+        Act::Copy => ("\u{E8C8}", t("Copiar", "Copy"), config::COPY),
     }
 }
 
@@ -888,28 +887,28 @@ unsafe fn activate(act: Act) {
     let (kind, title, target) = (it.kind, it.title.clone(), it.target.clone());
     if act == Act::Copy || kind == Kind::Calc {
         // Copiar no abre nada: la barra sigue ahí.
-        return note(&if copy_text(&target) { format!("Copiado: {target}") } else { "Otro programa tiene ocupado el portapapeles".into() });
+        return note(&if copy_text(&target) { tf!("Copiado: {target}", "Copied: {target}") } else { t("Otro programa tiene ocupado el portapapeles", "Another program is using the clipboard").into() });
     }
     if target == OWN_SETTINGS {
         return set_settings(true);
     }
     // La barra puede llevar un rato abierta: el Explorador abriría «Documentos» si ya no existe.
     if matches!(kind, Kind::File | Kind::Folder) && !std::path::Path::new(&target).exists() {
-        return note(&format!("«{title}» ya no existe"));
+        return note(&tf!("«{title}» ya no existe", "“{title}” no longer exists"));
     }
     if act == Act::Admin {
         if kind != Kind::App && !(kind == Kind::File && has_ext(&title, CAN_ADMIN)) {
-            return note(&format!("«{title}» no es un programa: no se abre como administrador"));
+            return note(&tf!("«{title}» no es un programa: no se abre como administrador", "“{title}” is not a program: it can’t run as administrator"));
         }
         AllowSetForegroundWindow(u32::MAX);
         ask(helper::RUN_ADMIN, 0, &target);
-        note(&format!("Abriendo «{title}» como administrador…"));
+        note(&tf!("Abriendo «{title}» como administrador…", "Opening “{title}” as administrator…"));
     } else if act == Act::Folder && matches!(kind, Kind::File | Kind::Folder) {
         open(&target, true);
-        note(&format!("Mostrando «{title}» en su carpeta…"));
+        note(&tf!("Mostrando «{title}» en su carpeta…", "Showing “{title}” in its folder…"));
     } else {
         open(&target, false);
-        note(&format!("Abriendo «{title}»…"));
+        note(&tf!("Abriendo «{title}»…", "Opening “{title}”…"));
     }
     match cfg(config::ONOPEN) {
         config::SOFT => leave(900, 250),
@@ -1051,7 +1050,7 @@ unsafe fn paint() {
     button(Hit::Close, "\u{E711}");
     if s.settings {
         button(Hit::Back, "\u{E72B}");
-        c.text(s.fonts[0], p.text, "Configuración", [px(56), 0, rc.right - px(60), y0], DT_VCENTER);
+        c.text(s.fonts[0], p.text, t("Configuración", "Settings"), [px(56), 0, rc.right - px(60), y0], DT_VCENTER);
         panel::paint(&c);
     } else {
         button(Hit::Gear, "\u{E713}");
@@ -1162,8 +1161,13 @@ unsafe fn paint_footer(c: &Canvas, right: i32, bottom: i32) {
     if !s.note.is_empty() {
         return c.text(f, p.text, &s.note, [px(16), y, right - px(16), bottom], DT_VCENTER | DT_END_ELLIPSIS);
     }
-    let copy = if s.items.get(s.sel).is_some_and(|i| i.kind == Kind::Calc) { "Copiar" } else { "Copiar ruta" };
-    let mut keys = vec![(VK_RETURN as i32, "Abrir"), (cfg(config::FOLDER), "Carpeta"), (cfg(config::COPY), copy), (cfg(config::ADMIN), "Administrador")];
+    let copy = if s.items.get(s.sel).is_some_and(|i| i.kind == Kind::Calc) { t("Copiar", "Copy") } else { t("Copiar ruta", "Copy path") };
+    let mut keys = vec![
+        (VK_RETURN as i32, t("Abrir", "Open")),
+        (cfg(config::FOLDER), t("Carpeta", "Folder")),
+        (cfg(config::COPY), copy),
+        (cfg(config::ADMIN), t("Administrador", "Administrator")),
+    ];
     if let Hit::Button(i, b) = s.hover {
         // Explica el botón que se está señalando.
         if let Some(a) = s.items.get(i).and_then(|it| buttons(it).get(b)) {
@@ -1312,11 +1316,12 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         let f = SelectObject(dc, s.fonts[0]);
         SetTextColor(dc, s.pal.hint);
         SetBkMode(dc, TRANSPARENT as _);
-        let t: Vec<u16> = "Busca programas, archivos, ajustes o haz una cuenta".encode_utf16().collect();
+        let guide = t("Busca programas, archivos, ajustes o haz una cuenta", "Search apps, files and settings, or do the math");
+        let v: Vec<u16> = guide.encode_utf16().collect();
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(h, &mut rc);
         rc.left += px(3); // el cursor va justo antes
-        DrawTextW(dc, t.as_ptr(), t.len() as i32, &mut rc, DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextW(dc, v.as_ptr(), v.len() as i32, &mut rc, DT_SINGLELINE | DT_END_ELLIPSIS);
         SelectObject(dc, f);
         ReleaseDC(h, dc);
     }
