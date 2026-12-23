@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 # lince.exe junto al script (descarga de la release) o el compilado con cargo.
 $src = Join-Path $PSScriptRoot 'lince.exe'
 if (-not (Test-Path $src)) { $src = Join-Path $PSScriptRoot 'target\release\lince.exe' }
-$dir = 'C:\Program Files\Lince'
+$dir = Join-Path $env:ProgramFiles 'Lince'
 # Esperar a que se cierre del todo: si no, el exe sigue bloqueado y la copia falla.
 Get-Process lince -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $dir | Out-Null

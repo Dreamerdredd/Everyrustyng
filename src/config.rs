@@ -33,6 +33,9 @@ pub const Y: usize = 16;
 pub const SKIP: usize = 17;
 
 pub const MANUAL: i32 = 3;
+// Valores de ONOPEN.
+pub const SOFT: i32 = 0;
+pub const STAY: i32 = 2;
 
 /// (clave en lince.ini, valor inicial, mínimo, máximo)
 pub const FIELDS: [(&str, i32, i32, i32); 18] = [
@@ -48,8 +51,8 @@ pub const FIELDS: [(&str, i32, i32, i32); 18] = [
     ("escala", 100, 80, 160),
     ("tema_claro", 0, 0, 1),
     ("siempre_encima", 1, 0, 1),
-    ("cerrar_al_hacer_clic_fuera", 0, 0, 1),
-    ("cerrar_al_abrir", 0, 0, 1),
+    ("cerrar_al_tocar_fuera", 1, 0, 1),
+    ("al_abrir", SOFT, 0, 2), // suave, al momento o se queda
     ("escribir_con_inicio_abierto", 1, 0, 1),
     ("x", 5000, 0, 10000),
     ("y", 5000, 0, 10000),
@@ -60,7 +63,7 @@ pub const FIELDS: [(&str, i32, i32, i32); 18] = [
 pub const PRESETS: [(&str, &str, [i32; CONFIG + 1]); 3] = [
     (
         "Clásico",
-        "Win+S y combinaciones con Intro",
+        "Win+S para buscar y combinaciones con Intro",
         [WIN | b'S' as i32, CTRL | 0x20, CTRL | 0x0D, CTRL | SHIFT | 0x0D, CTRL | b'C' as i32, CTRL | 0xBC],
     ),
     (
@@ -140,13 +143,18 @@ pub fn valid(c: i32, global: bool) -> bool {
 
 /// Nombre del atajo en español: "Ctrl+Mayús+Intro".
 pub fn combo_name(c: i32) -> String {
-    let mut s = String::new();
-    for (m, n) in [(WIN, "Win+"), (CTRL, "Ctrl+"), (ALT, "Alt+"), (SHIFT, "Mayús+")] {
-        if c & m != 0 {
-            s.push_str(n);
-        }
-    }
-    let vk = c & 0xFF;
+    combo_keys(c).join("+")
+}
+
+/// Teclas del atajo, una a una.
+pub fn combo_keys(c: i32) -> Vec<String> {
+    let mods = [(WIN, "Win"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Mayús")];
+    let mut v: Vec<String> = mods.iter().filter(|m| c & m.0 != 0).map(|m| m.1.into()).collect();
+    v.push(key_name(c & 0xFF));
+    v
+}
+
+fn key_name(vk: i32) -> String {
     let named = match vk {
         0x08 => "Retroceso",
         0x09 => "Tab",
@@ -165,19 +173,18 @@ pub fn combo_name(c: i32) -> String {
         0x2C => "ImprPant",
         0x2D => "Insert",
         0x2E => "Supr",
-        0x60..=0x69 => return s + "Num " + &(vk - 0x60).to_string(),
-        0x70..=0x87 => return s + "F" + &(vk - 0x6F).to_string(),
+        0x60..=0x69 => return format!("Num {}", vk - 0x60),
+        0x70..=0x87 => return format!("F{}", vk - 0x6F),
         _ => "",
     };
     if !named.is_empty() {
-        return s + named;
+        return named.into();
     }
     // Letras, números y signos: lo que escribe esa tecla en el teclado actual.
     match char::from_u32(unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_CHAR) } & 0xFFFF) {
-        Some(ch) if ch > ' ' => s.push(ch),
-        _ => s.push_str(&format!("tecla {vk}")),
+        Some(ch) if ch > ' ' => ch.into(),
+        _ => format!("tecla {vk}"),
     }
-    s
 }
 
 #[cfg(test)]

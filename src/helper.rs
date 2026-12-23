@@ -4,6 +4,7 @@
 //! icono lento no congelan la barra.
 
 use crate::apps::{self, App};
+use crate::dll::{CoInitializeEx, CoTaskMemFree, SHGetFileInfoW, SHParseDisplayName, ShellExecuteW};
 use crate::fold::fold;
 use crate::ui::WM_APP_ICON;
 use crate::wide::w;
@@ -11,18 +12,15 @@ use std::io::{BufRead, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
-use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows_sys::Win32::UI::Shell::{
-    SHGetFileInfoW, SHParseDisplayName, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
-    SHGFI_USEFILEATTRIBUTES,
-};
+use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_USEFILEATTRIBUTES};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Qué se le pide. El icono es siempre el que trae el programa, la carpeta o el tipo de archivo.
@@ -31,7 +29,8 @@ pub const ICON_OWN: char = 'P'; // el del propio archivo o carpeta
 pub const ICON_TYPE: char = 'T'; // el de su extensión, sin tocar el disco
 pub const RUN_ADMIN: char = 'R';
 
-pub struct Helper(Child);
+/// El proceso y si se le ha pedido abrir algo como administrador: entonces no se le corta a medias.
+pub struct Helper(Child, bool);
 
 impl Helper {
     pub fn start(hwnd: HWND, want_apps: bool) -> Option<Helper> {
@@ -43,7 +42,7 @@ impl Helper {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .ok()
-            .map(Helper)
+            .map(|c| Helper(c, false))
     }
 
     pub fn alive(&mut self) -> bool {
@@ -56,13 +55,16 @@ impl Helper {
         if target.chars().any(char::is_control) {
             return true;
         }
+        self.1 |= what == RUN_ADMIN;
         self.0.stdin.as_mut().is_some_and(|i| i.write_all(format!("{what}{id}\t{target}\n").as_bytes()).is_ok())
     }
 }
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        let _ = self.0.kill();
+        if !self.1 {
+            let _ = self.0.kill();
+        }
     }
 }
 
@@ -76,6 +78,7 @@ pub fn parse_apps(text: &str) -> Vec<App> {
 
 static QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static MORE: Condvar = Condvar::new();
+static LAUNCHING: AtomicBool = AtomicBool::new(false);
 
 /// Punto de entrada del proceso ayudante.
 pub fn main(hwnd: isize, want_apps: bool) {
@@ -92,8 +95,14 @@ pub fn main(hwnd: isize, want_apps: bool) {
     }
     std::thread::spawn(|| {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if line.starts_with(RUN_ADMIN) {
+                LAUNCHING.store(true, Relaxed);
+            }
             QUEUE.lock().unwrap().push(line);
             MORE.notify_one();
+        }
+        while LAUNCHING.load(Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         std::process::exit(0); // Lince se cerró
     });
@@ -105,6 +114,7 @@ pub fn main(hwnd: isize, want_apps: bool) {
         unsafe {
             if what == RUN_ADMIN {
                 ShellExecuteW(null_mut(), w("runas").as_ptr(), w(target).as_ptr(), null(), null(), SW_SHOWNORMAL);
+                LAUNCHING.store(false, Relaxed);
                 continue;
             }
             let icon = icon_of(what, target);
@@ -124,7 +134,7 @@ unsafe fn icon_of(what: char, target: &str) -> HICON {
     let t = w(target);
     let r = match what {
         ICON_APP => {
-            let mut pidl: *mut ITEMIDLIST = null_mut();
+            let mut pidl = null_mut();
             if SHParseDisplayName(t.as_ptr(), null_mut(), &mut pidl, 0, null_mut()) < 0 {
                 return null_mut();
             }

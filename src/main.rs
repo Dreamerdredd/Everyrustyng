@@ -7,6 +7,9 @@
 mod apps;
 mod calc;
 mod config;
+mod disk;
+mod dll;
+mod draw;
 mod fold;
 mod helper;
 mod hook;
@@ -15,6 +18,7 @@ mod ntfs;
 mod panel;
 mod settings;
 mod ui;
+mod walk;
 mod wide;
 
 use std::ptr::null;
@@ -22,9 +26,14 @@ use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::RwLock;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+use windows_sys::Win32::System::SystemServices::HEAP_OPTIMIZE_RESOURCES_INFORMATION;
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize};
+use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, ProcessMemoryPriority, SetProcessInformation, SetProcessWorkingSetSize, MEMORY_PRIORITY_INFORMATION,
+    MEMORY_PRIORITY_VERY_LOW,
+};
 
 pub static VOLS: RwLock<Vec<index::Volume>> = RwLock::new(Vec::new());
 pub static APPS: RwLock<Vec<apps::App>> = RwLock::new(Vec::new());
@@ -48,14 +57,15 @@ fn main() {
             return; // ya hay uno abierto
         }
     }
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS); // un lector de tarjetas vacío no debe sacar avisos
+        // Si a Windows le falta memoria, que use primero la de Lince.
+        let low = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_VERY_LOW };
+        SetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &low as *const _ as _, std::mem::size_of_val(&low) as u32);
+    }
     index::clean_old();
     let cfg = config::Config::load();
     SKIP.store(cfg.0[config::SKIP] as u32, Relaxed);
-    for l in ntfs::ntfs_letters() {
-        if !skipped(l) {
-            index_disk(l);
-        }
-    }
     ui::run(cfg);
 }
 
@@ -63,27 +73,25 @@ pub fn skipped(letter: char) -> bool {
     SKIP.load(Relaxed) >> (letter as u32 - 'A' as u32) & 1 != 0
 }
 
-fn index_disk(letter: char) {
-    PENDING.fetch_add(1, Relaxed);
-    std::thread::spawn(move || ntfs::run(letter));
-}
-
 /// Pone o quita discos del índice al cambiar la configuración.
 pub fn set_skip(mask: u32) {
     let changed = SKIP.swap(mask, Relaxed) ^ mask;
     for l in ('A'..='Z').filter(|&l| changed >> (l as u32 - 'A' as u32) & 1 != 0) {
         if skipped(l) {
-            VOLS.write().unwrap().retain(|v| v.letter != l);
-        } else {
-            index_disk(l);
+            disk::stop(l);
         }
+    }
+    if changed != 0 {
+        disk::scan();
     }
 }
 
 /// Devuelve la memoria no usada a Windows (como el mod de recorte del Explorador).
 pub fn trim() {
     unsafe {
-        HeapCompact(GetProcessHeap(), 0);
+        // Que cada montón devuelva a Windows lo que guarda «por si acaso».
+        let all = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: 1, Flags: 0 };
+        HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, &all as *const _ as _, std::mem::size_of_val(&all));
         SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
@@ -101,16 +109,13 @@ fn mem() -> (usize, usize) {
 fn stats(out: &str) {
     let mut r = Vec::new();
     let t0 = Instant::now();
-    for l in ntfs::ntfs_letters() {
-        let t = Instant::now();
-        let res = ntfs::open(l).and_then(|h| {
-            let j = ntfs::journal(h.0)?;
-            ntfs::build(l, h.0, &j)
-        });
-        match res {
-            Ok(v) => {
+    for d in disk::list() {
+        let (l, t) = (d.letter, Instant::now());
+        match disk::load(0, l) {
+            Ok((v, src)) => {
                 r.push(format!(
-                    "{l}: {} entradas, {} huecos MFT, nombres {} KB, indice {} KB, {:?}",
+                    "{l}: {} {} entradas, {} huecos MFT, nombres {} KB, indice {} KB, {:?}",
+                    if matches!(src, disk::Source::Ntfs(_)) { "tabla NTFS," } else { "carpetas," },
                     v.live,
                     v.slots(),
                     v.name_bytes() / 1024,

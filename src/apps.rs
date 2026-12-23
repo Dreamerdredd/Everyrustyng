@@ -6,8 +6,9 @@ use crate::wide::from_pwstr;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::core::{GUID, HRESULT};
-use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows_sys::Win32::UI::Shell::{BHID_EnumItems, FOLDERID_AppsFolder, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING};
+use crate::dll::{CoInitializeEx, CoTaskMemFree, SHGetKnownFolderItem};
+use windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED;
+use windows_sys::Win32::UI::Shell::{BHID_EnumItems, FOLDERID_AppsFolder, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING};
 
 pub struct App {
     pub name: String,
@@ -54,7 +55,7 @@ unsafe fn display_name(item: *mut c_void, kind: SIGDN) -> String {
 pub fn enumerate() -> Vec<App> {
     let mut out: Vec<App> = Vec::new();
     unsafe {
-        let co = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _) >= 0;
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _); // el proceso ayudante dura poco: no hace falta cerrarlo
         let mut folder: *mut c_void = null_mut();
         if SHGetKnownFolderItem(&FOLDERID_AppsFolder, 0, null_mut(), &IID_ISHELLITEM, &mut folder) >= 0 {
             let mut en: *mut c_void = null_mut();
@@ -76,9 +77,6 @@ pub fn enumerate() -> Vec<App> {
                 (vt::<EnumVtbl>(en).base.release)(en);
             }
             (fv.base.release)(folder);
-        }
-        if co {
-            CoUninitialize();
         }
     }
     out.shrink_to_fit();

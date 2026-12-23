@@ -105,6 +105,8 @@ pub struct Volume {
     nlen: usize,
     pub live: usize,
     garbage: usize,
+    /// Veces que se ha rehecho entero: cada una toca toda la memoria del índice.
+    pub rebuilds: u32,
     _map: Map,
 }
 
@@ -124,6 +126,7 @@ impl Volume {
                 nlen: 0,
                 live: 0,
                 garbage: 0,
+                rebuilds: 0,
                 _map: map,
             }
         }
@@ -211,7 +214,9 @@ impl Volume {
     }
 
     pub fn compact(&mut self) {
-        self.rebuild(self.slots());
+        // Sin la cola de registros vacíos: menos páginas que recorrer al buscar.
+        let used = self.parent.iter().rposition(|&p| p != EMPTY).map_or(0, |p| p + 1);
+        self.rebuild(used + 4096);
     }
 
     /// Pasa el índice a un archivo nuevo sin los restos de borrados y renombrados, y guarda
@@ -220,10 +225,11 @@ impl Volume {
         let mut n = Volume::new(self.letter, slots, self.nlen + SPARE_NAMES);
         n.id = self.id;
         n.live = self.live;
+        n.rebuilds = self.rebuilds + 1;
         // Tabla de dispersión con solo la posición de cada nombre (4 bytes por hueco).
         let mask = (self.live * 3 / 2).next_power_of_two().max(1024) - 1;
         let mut seen = vec![u32::MAX; mask + 1];
-        for ri in 0..self.slots() {
+        for ri in 0..self.slots().min(slots) {
             if self.parent[ri] == EMPTY {
                 continue;
             }
@@ -277,6 +283,18 @@ impl Volume {
             out.push_str(std::str::from_utf8(self.name(chain[i] as usize)).unwrap_or("?"));
         }
         true
+    }
+
+    /// Registro que cuelga de `parent` con ese nombre.
+    pub fn child(&self, parent: u32, name: &str) -> Option<u32> {
+        let (f, mut tmp) = (fold(name), Vec::new());
+        let same = |i: usize| std::str::from_utf8(self.name(i)).is_ok_and(|n| n == name || n.to_lowercase() == name.to_lowercase());
+        (0..self.parent.len()).find(|&i| self.parent[i] == parent && self.name_eq_folded(i, &f, &mut tmp) && same(i)).map(|i| i as u32)
+    }
+
+    /// Registro de una ruta relativa a la raíz ("" = la raíz).
+    pub fn find_path(&self, rel: &str) -> Option<u32> {
+        rel.split('\\').filter(|c| !c.is_empty()).try_fold(ROOT, |p, c| self.child(p, c))
     }
 
     fn name_eq_folded(&self, ri: usize, folded: &[u8], tmp: &mut Vec<u8>) -> bool {

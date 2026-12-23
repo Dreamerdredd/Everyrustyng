@@ -4,14 +4,15 @@ use crate::config::{self, Config, CTRL, FIELDS, SHIFT};
 use crate::fold::fold;
 use crate::helper::{self, Helper};
 use crate::index::{Query, Scratch, TopK};
-use crate::panel::{self, Row};
+use crate::draw::{Canvas, Rc};
+use crate::panel;
 use crate::settings::SETTINGS;
-use crate::wide::w;
-use crate::{calc, hook, ntfs, APPS, FAILED, PENDING, UI_HWND, VOLS};
+use crate::wide::{from_wide, w};
+use crate::{calc, disk, hook, APPS, FAILED, PENDING, UI_HWND, VOLS};
 use std::os::windows::process::CommandExt;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::Ordering::Relaxed;
-use std::time::Instant;
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetColorizationColor, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -20,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
+use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -33,17 +34,18 @@ pub const WM_APP_ICON: u32 = WM_APP + 5; // wparam: icono; lparam: número de pe
 /// Destino especial que abre el panel de configuración.
 pub const OWN_SETTINGS: &str = "lince:";
 const T_REST: usize = 1;
-/// Sin usar la barra este tiempo: se cierra el ayudante y se devuelve la memoria.
+const T_FADE: usize = 2;
+const T_DISKS: usize = 3;
+/// Sin usar la barra este tiempo (un tercio si está cerrada): fuera el ayudante y la memoria tocada.
 const REST_MS: u32 = 15_000;
 
 // Medidas a 96 ppp y tamaño 100 %.
 const HEADER: i32 = 56;
 const ROW: i32 = 52;
 const GAP: i32 = 8;
-const FOOTER: i32 = 30;
+const FOOTER: i32 = 34;
 const STATUS: i32 = 44;
 const TAG: i32 = 136;
-const VALUE: i32 = 210;
 const BUTTON: i32 = 40;
 const EDGE: i32 = 6;
 
@@ -51,15 +53,43 @@ const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | g << 8 | b << 16
 }
 
-struct Pal {
-    bg: u32,
-    sel: u32,
-    text: u32,
-    sub: u32,
-    line: u32,
+/// Colores de un tema.
+pub struct Pal {
+    pub bg: u32,
+    pub card: u32, // tarjetas y fila bajo el puntero
+    pub sel: u32,  // elegido
+    pub key: u32,  // teclas y botones
+    pub key_edge: u32,
+    pub line: u32,
+    pub text: u32,
+    pub sub: u32,
+    pub hint: u32,   // texto guía del cuadro vacío
+    pub strong: u32, // acento si el de Windows no se ve
 }
-const DARK: Pal = Pal { bg: rgb(32, 32, 32), sel: rgb(50, 50, 50), text: rgb(240, 240, 240), sub: rgb(155, 155, 155), line: rgb(55, 55, 55) };
-const LIGHT: Pal = Pal { bg: rgb(249, 249, 249), sel: rgb(232, 232, 232), text: rgb(28, 28, 28), sub: rgb(96, 96, 96), line: rgb(220, 220, 220) };
+const DARK: Pal = Pal {
+    bg: rgb(32, 32, 32),
+    card: rgb(40, 40, 40),
+    sel: rgb(50, 50, 50),
+    key: rgb(58, 58, 58),
+    key_edge: rgb(82, 82, 82),
+    line: rgb(55, 55, 55),
+    text: rgb(240, 240, 240),
+    sub: rgb(160, 160, 160),
+    hint: rgb(120, 120, 120),
+    strong: rgb(210, 210, 210),
+};
+const LIGHT: Pal = Pal {
+    bg: rgb(246, 246, 246),
+    card: rgb(255, 255, 255),
+    sel: rgb(230, 230, 230),
+    key: rgb(252, 252, 252),
+    key_edge: rgb(198, 198, 198),
+    line: rgb(220, 220, 220),
+    text: rgb(28, 28, 28),
+    sub: rgb(96, 96, 96),
+    hint: rgb(130, 130, 130),
+    strong: rgb(60, 60, 60),
+};
 
 /// Extensiones cuyo icono es propio de cada archivo (se lee del archivo, no del tipo).
 const OWN_ICON: &[&str] = &["exe", "lnk", "ico", "url", "com", "msi", "cpl", "scr", "appref-ms"];
@@ -176,7 +206,7 @@ pub fn search(q: &str) -> Vec<Item> {
         if items.iter().any(|it| it.title == name) {
             continue; // ya salió como aplicación (Panel de control)
         }
-        items.push(item(Kind::Setting, name.into(), String::new(), target.into()));
+        items.push(item(Kind::Setting, name.into(), String::new(), target.replace("C:\\Windows", &windows_dir())));
     }
     let vols = VOLS.read().unwrap();
     let mut top = TopK::new(400);
@@ -211,15 +241,27 @@ struct Icon {
     icon: Option<HICON>, // None = pedido y aún sin respuesta
 }
 
-struct St {
+/// Lo que hay bajo el puntero.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    Nothing,
+    Back,
+    Gear,
+    Close,
+    Row(usize),
+    Button(usize, usize), // fila, botón
+    Ctl(usize, usize),    // control del panel, trozo
+}
+
+pub struct St {
     hwnd: HWND,
     edit: HWND,
-    cfg: Config,
-    mon_dpi: u32,
+    pub cfg: Config,
+    pub mon_dpi: u32,
     dpi: i32, // ppp del monitor × tamaño elegido
-    mi: MONITORINFO,
-    fonts: [HFONT; 4], // entrada, título, subtítulo, iconos
-    pal: &'static Pal,
+    pub mi: MONITORINFO,
+    pub fonts: [HFONT; 5], // entrada, título, subtítulo, iconos, iconos pequeños
+    pub pal: &'static Pal,
     bg: HBRUSH,
     accent: u32,
     items: Vec<Item>,
@@ -228,29 +270,37 @@ struct St {
     helper: Option<Helper>,
     apps_at: Option<Instant>,
     status: Option<&'static str>,
-    note: String, // aviso en el pie: "Abriendo…", "Ruta copiada"
-    sel: usize,
+    pub note: String, // aviso en el pie: "Abriendo…", "Ruta copiada"
+    pub sel: usize,
     top: usize,
     rows: usize, // filas que caben ahora mismo
     visible: bool,
+    pub hover: Hit,
+    fade: Option<(Instant, u32)>, // cerrándose: desde cuándo se desvanece y cuánto tarda (ms)
+    keep: Option<Instant>,        // recién abierto algo con «Se queda»: perder el foco no cierra
+    drag: Option<RECT>,           // tamaño al empezar a mover o estirar
+    clicked: i32,                 // hora del último clic
+    wheel: i32,                   // giro de rueda sin gastar (los paneles táctiles lo dan a trocitos)
+    // Panel de configuración
     settings: bool,
-    disks: Vec<char>,
-    armed: bool, // «Restablecer todo» espera la confirmación
-    drag: Option<RECT>, // tamaño al empezar a mover o estirar
-    clicked: i32,       // hora del último clic
-    wheel: i32,         // giro de rueda sin gastar (los paneles táctiles lo dan a trocitos)
+    pub tab: usize,
+    pub disks: Vec<disk::Info>,
+    pub armed: bool,         // «Restablecer todo» espera la confirmación
+    pub keys: bool,          // se maneja con el teclado: marcar el control elegido
+    pub grab: Option<usize>, // control agarrado con el ratón
+    anchor: (i32, i32),      // centro y borde superior del panel
 }
 
 static mut ST: *mut St = null_mut();
 
-fn st() -> &'static mut St {
+pub fn st() -> &'static mut St {
     unsafe { &mut *ST }
 }
-fn px(v: i32) -> i32 {
+pub fn px(v: i32) -> i32 {
     v * st().dpi / 96
 }
 /// a × b / c redondeando: sin esto la barra se correría un píxel cada vez que se guarda su sitio.
-fn ratio(a: i32, b: i32, c: i32) -> i32 {
+pub fn ratio(a: i32, b: i32, c: i32) -> i32 {
     (a * b + c / 2) / c.max(1)
 }
 fn cfg(i: usize) -> i32 {
@@ -269,8 +319,20 @@ unsafe fn font(face: &str, size: i32, weight: i32) -> HFONT {
     CreateFontIndirectW(&lf)
 }
 
+/// La primera letra si este Windows la tiene; si no, la segunda (las primeras son de Windows 11).
+unsafe fn face(new: &'static str, old: &'static str) -> &'static str {
+    let (dc, f) = (GetDC(null_mut()), font(new, 12, 400));
+    let prev = SelectObject(dc, f);
+    let mut b = [0u16; 32];
+    GetTextFaceW(dc, 32, b.as_mut_ptr());
+    SelectObject(dc, prev);
+    DeleteObject(f);
+    ReleaseDC(null_mut(), dc);
+    if from_wide(&b) == new { new } else { old }
+}
+
 /// Letras y colores según el monitor y la configuración.
-unsafe fn set_look() {
+pub unsafe fn set_look() {
     let s = st();
     for o in s.fonts.into_iter().chain([s.bg]) {
         if !o.is_null() {
@@ -278,8 +340,14 @@ unsafe fn set_look() {
         }
     }
     s.dpi = s.mon_dpi as i32 * cfg(config::SCALE) / 100;
-    let t = "Segoe UI Variable Text";
-    s.fonts = [font(t, px(18), 400), font(t, px(15), 600), font(t, px(12), 400), font("Segoe Fluent Icons", px(17), 400)];
+    if s.settings {
+        // El panel siempre entra entero en la pantalla.
+        let a = s.mi.rcWork;
+        s.dpi = s.dpi.min((a.bottom - a.top) * 96 / panel::H).min((a.right - a.left) * 96 / panel::W);
+    }
+    let t = face("Segoe UI Variable Text", "Segoe UI");
+    let g = face("Segoe Fluent Icons", "Segoe MDL2 Assets");
+    s.fonts = [font(t, px(18), 400), font(t, px(15), 600), font(t, px(12), 400), font(g, px(17), 400), font(g, px(14), 400)];
     let light = cfg(config::LIGHT) == 1;
     s.pal = if light { &LIGHT } else { &DARK };
     s.bg = CreateSolidBrush(s.pal.bg);
@@ -298,17 +366,20 @@ unsafe fn apply() {
     layout();
 }
 
-unsafe fn changed() {
+pub unsafe fn changed() {
     apply();
     if !st().cfg.save() {
         note("No se pudo guardar la configuración: el cambio dura hasta cerrar Lince");
     }
 }
 
-unsafe fn note(t: &str) {
-    let s = st();
-    s.note = t.into();
-    InvalidateRect(s.hwnd, null(), 0);
+pub unsafe fn redraw() {
+    InvalidateRect(st().hwnd, null(), 0);
+}
+
+pub unsafe fn note(t: &str) {
+    st().note = t.into();
+    redraw();
 }
 
 pub fn run(cfg: Config) {
@@ -320,7 +391,6 @@ pub fn run(cfg: Config) {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: hinst,
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: cls.as_ptr(),
             ..std::mem::zeroed()
         };
@@ -341,6 +411,7 @@ pub fn run(cfg: Config) {
             0, 0, 10, 10,
             hwnd, null_mut(), hinst, null(),
         );
+        EDIT_PROC.store(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize), Relaxed);
         ST = Box::into_raw(Box::new(St {
             hwnd,
             edit,
@@ -348,7 +419,7 @@ pub fn run(cfg: Config) {
             mon_dpi: 96,
             dpi: 96,
             mi: std::mem::zeroed(),
-            fonts: [null_mut(); 4],
+            fonts: [null_mut(); 5],
             pal: &DARK,
             bg: null_mut(),
             accent: 0,
@@ -363,18 +434,26 @@ pub fn run(cfg: Config) {
             top: 0,
             rows: 0,
             visible: false,
-            settings: false,
-            disks: Vec::new(),
-            armed: false,
+            hover: Hit::Nothing,
+            fade: None,
+            keep: None,
             drag: None,
             clicked: 0,
             wheel: 0,
+            settings: false,
+            tab: 0,
+            disks: Vec::new(),
+            armed: false,
+            keys: false,
+            grab: None,
+            anchor: (0, 0),
         }));
         let round: i32 = 2; // DWMWCP_ROUND
         DwmSetWindowAttribute(hwnd, 33, &round as *const _ as _, 4);
         set_monitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY));
         apply();
         UI_HWND.store(hwnd as isize, Relaxed);
+        disk::scan();
         hook::start();
         start_helper();
         rest_later();
@@ -408,7 +487,7 @@ unsafe fn ask(what: char, id: u32, target: &str) {
 }
 
 unsafe fn rest_later() {
-    SetTimer(st().hwnd, T_REST, REST_MS, None);
+    SetTimer(st().hwnd, T_REST, if st().visible { REST_MS } else { REST_MS / 3 }, None);
 }
 
 /// Nadie usa la barra: fuera el ayudante y la memoria tocada, aunque la barra siga a la vista.
@@ -437,18 +516,22 @@ unsafe fn clear_icons() {
 
 unsafe fn set_monitor(mon: HMONITOR) {
     let s = st();
-    let (mut dx, mut dy) = (96u32, 96u32);
-    GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    let mut dx = GetDpiForWindow(s.hwnd); // con un solo monitor, la ventana ya está en él
+    if GetSystemMetrics(SM_CMONITORS) > 1 {
+        crate::dll::GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut 0);
+    }
+    s.mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(mon, &mut s.mi);
     if dx != s.mon_dpi {
         s.mon_dpi = dx;
         set_look();
     }
-    s.mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(mon, &mut s.mi);
 }
 
 unsafe fn show(first: Option<char>) {
     let s = st();
+    s.keep = None;
+    stay();
     if !s.visible {
         let (mut argb, mut opaque) = (0u32, 0);
         DwmGetColorizationColor(&mut argb, &mut opaque);
@@ -499,6 +582,9 @@ unsafe fn hide() {
     }
     s.visible = false;
     ShowWindow(s.hwnd, SW_HIDE);
+    stay();
+    s.keep = None;
+    s.hover = Hit::Nothing;
     if s.settings {
         set_settings(false);
     }
@@ -506,10 +592,56 @@ unsafe fn hide() {
     rest_later();
 }
 
+/// Se despide sin prisas: sigue a la vista `wait` ms y se desvanece en `dur` ms.
+/// Tocar la barra mientras tanto la conserva (ver `stay`).
+unsafe fn leave(wait: u32, dur: u32) {
+    let s = st();
+    let mut animate = 1i32;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut animate as *mut _ as _, 0);
+    // Con las animaciones de Windows apagadas espera igual, pero no se desvanece.
+    s.fade = Some((Instant::now() + Duration::from_millis(wait as u64), if animate != 0 { dur } else { 0 }));
+    SetTimer(s.hwnd, T_FADE, wait.max(10), None);
+}
+
+/// Anula la despedida. Lo que se estaba abriendo aún puede quitarle el foco: eso tampoco la cierra.
+unsafe fn stay() {
+    let s = st();
+    if s.fade.take().is_some() {
+        s.keep = Some(Instant::now());
+        KillTimer(s.hwnd, T_FADE);
+        let ex = GetWindowLongPtrW(s.hwnd, GWL_EXSTYLE);
+        if ex & WS_EX_LAYERED as isize != 0 {
+            SetWindowLongPtrW(s.hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+            redraw();
+        }
+    }
+}
+
+unsafe fn fade_step() {
+    let s = st();
+    let Some((from, dur)) = s.fade else { return };
+    let t = from.elapsed().as_millis() as u32;
+    if t >= dur {
+        return hide();
+    }
+    SetWindowLongPtrW(s.hwnd, GWL_EXSTYLE, GetWindowLongPtrW(s.hwnd, GWL_EXSTYLE) | WS_EX_LAYERED as isize);
+    SetLayeredWindowAttributes(s.hwnd, 0, (255 - t * 255 / dur) as u8, LWA_ALPHA);
+    SetTimer(s.hwnd, T_FADE, 10, None);
+}
+
 unsafe fn set_settings(on: bool) {
     let s = st();
+    if on && !s.settings {
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(s.hwnd, &mut r);
+        s.anchor = ((r.left + r.right) / 2, r.top);
+        s.tab = 0;
+    }
     s.settings = on;
     s.armed = false;
+    s.keys = false;
+    s.grab = None;
+    s.hover = Hit::Nothing;
     hook::RECORDING.store(false, Relaxed);
     s.items = Vec::new();
     s.status = None;
@@ -518,9 +650,11 @@ unsafe fn set_settings(on: bool) {
     s.top = 0;
     ShowWindow(s.edit, if on { SW_HIDE } else { SW_SHOW });
     if on {
-        s.disks = ntfs::ntfs_letters();
+        set_look();
         layout();
     } else {
+        s.disks = Vec::new();
+        set_look();
         refresh(false);
     }
     if s.visible {
@@ -540,32 +674,58 @@ unsafe fn refresh(keep: bool) {
     s.status = if empty || !s.items.is_empty() {
         None
     } else if PENDING.load(Relaxed) > 0 {
-        Some("Indexando discos…")
+        Some("Leyendo los discos por primera vez…")
     } else if FAILED.load(Relaxed) > 0 && VOLS.read().unwrap().is_empty() {
         Some("Sin acceso a los discos: Lince debe ejecutarse como administrador")
     } else {
-        Some("Sin resultados")
+        Some("Sin resultados. Prueba con menos letras o con otra palabra.")
     };
     let same = old.get(s.sel).filter(|_| keep).and_then(|o| s.items.iter().position(|i| i.target == o.target));
     s.sel = same.unwrap_or(0);
     if same.is_none() {
         s.top = 0;
+        s.note.clear();
     }
-    s.note.clear();
     if s.icons.len() > 200 {
         clear_icons();
     }
     layout();
 }
 
-fn count() -> usize {
-    let s = st();
-    if s.settings { panel::count(&s.disks) } else { s.items.len() }
-}
-
 /// Alto de todo lo que no son filas.
 fn extra() -> i32 {
     px(HEADER) + px(GAP) + px(FOOTER)
+}
+
+/// Dónde va la barra con `n` resultados: izquierda, arriba, derecha, abajo, en píxeles de pantalla.
+pub fn place(c: &Config, mi: &MONITORINFO, mon_dpi: i32, n: i32, status: bool) -> Rc {
+    let d = mon_dpi * c.0[config::SCALE] / 100;
+    let p = |v: i32| v * d / 96;
+    let (area, mon) = (mi.rcWork, mi.rcMonitor);
+    let (aw, ah) = (area.right - area.left, area.bottom - area.top);
+    // Barra de tareas auto-ocultable (área libre = pantalla entera): dejarle sitio.
+    let bottom = match c.0[config::POS] {
+        config::MANUAL => area.bottom,
+        _ if area.bottom < mon.bottom => area.bottom - p(12),
+        _ => mon.bottom - 80 * mon_dpi / 96,
+    };
+    let extra = p(HEADER) + p(GAP) + p(FOOTER);
+    let fit = ((bottom - area.top - extra) / p(ROW).max(1)).max(1);
+    let h = match c.0[config::ROWS].min(fit).min(n) {
+        0 if status => p(HEADER) + p(STATUS),
+        0 => p(HEADER),
+        rows => extra + rows * p(ROW),
+    };
+    let wd = p(c.0[config::WIDTH]).min(aw);
+    let (cx, y) = match c.0[config::POS] {
+        0 => (5000, bottom),
+        1 => (5000, area.top + ah / 4),
+        2 => (5000, area.top + p(48)),
+        _ => (c.0[config::X], area.top + ratio(ah, c.0[config::Y], 10000)),
+    };
+    let x = (area.left + ratio(aw, cx, 10000) - wd / 2).min(area.right - wd).max(area.left);
+    let y = y.min(bottom - h).max(area.top); // si no cabe hacia abajo, crece hacia arriba
+    [x, y, x + wd, y + h]
 }
 
 /// Coloca la ventana según el contenido y la configuración.
@@ -574,72 +734,60 @@ unsafe fn layout() {
     if s.drag.is_some() {
         return;
     }
-    let (area, mon) = (s.mi.rcWork, s.mi.rcMonitor);
-    let (aw, ah) = (area.right - area.left, area.bottom - area.top);
-    // Barra de tareas auto-ocultable (área libre = pantalla entera): dejarle sitio.
-    let bottom = match cfg(config::POS) {
-        config::MANUAL => area.bottom,
-        _ if area.bottom < mon.bottom => area.bottom - px(12),
-        _ => mon.bottom - 80 * s.mon_dpi as i32 / 96,
+    let [l, t, r, b] = if s.settings {
+        // El panel se queda donde se abrió, aunque se cambie el sitio de la barra.
+        let (a, w, h) = (s.mi.rcWork, px(panel::W), px(panel::H));
+        let x = (s.anchor.0 - w / 2).min(a.right - w).max(a.left);
+        let y = s.anchor.1.min(a.bottom - h).max(a.top);
+        [x, y, x + w, y + h]
+    } else {
+        place(&s.cfg, &s.mi, s.mon_dpi as i32, s.items.len() as i32, s.status.is_some())
     };
-    let fit = ((bottom - area.top - extra()) / px(ROW)).max(1);
-    let rows = cfg(config::ROWS).min(fit).min(count() as i32);
-    let h = match rows {
-        0 if s.status.is_some() => px(HEADER) + px(STATUS),
-        0 => px(HEADER),
-        _ => extra() + rows * px(ROW),
-    };
-    let wd = px(cfg(config::WIDTH)).min(aw);
-    let (cx, y) = match cfg(config::POS) {
-        0 => (5000, bottom),
-        1 => (5000, area.top + ah / 4),
-        2 => (5000, area.top + px(48)),
-        _ => (cfg(config::X), area.top + ratio(ah, cfg(config::Y), 10000)),
-    };
-    let x = (area.left + ratio(aw, cx, 10000) - wd / 2).clamp(area.left, area.right - wd);
-    let y = y.min(bottom - h).max(area.top); // si no cabe hacia abajo, crece hacia arriba
     let z = if cfg(config::TOPMOST) == 1 { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    SetWindowPos(s.hwnd, z, x, y, wd, h, SWP_NOACTIVATE);
-    fit_children(wd, h);
+    SetWindowPos(s.hwnd, z, l, t, r - l, b - t, SWP_NOACTIVATE);
+    fit_children(r - l, b - t);
     scroll_to_sel();
 }
 
 unsafe fn fit_children(wd: i32, h: i32) {
     let s = st();
-    s.rows = ((h - extra()) / px(ROW)).max(0) as usize;
+    s.rows = if s.settings { 0 } else { ((h - extra()) / px(ROW)).max(0) as usize };
     let eh = px(26);
-    SetWindowPos(s.edit, null_mut(), px(52), (px(HEADER) - eh) / 2, wd - px(52 + 8 + 2 * BUTTON), eh, SWP_NOZORDER | SWP_NOACTIVATE);
-    InvalidateRect(s.hwnd, null(), 0);
+    SetWindowPos(s.edit, null_mut(), px(52), (px(HEADER) - eh) / 2, wd - px(52 + 12 + 2 * BUTTON), eh, SWP_NOZORDER | SWP_NOACTIVATE);
+    redraw();
 }
 
 unsafe fn scroll_to_sel() {
     let s = st();
+    if s.settings {
+        return;
+    }
     if s.sel < s.top {
         s.top = s.sel;
     } else if s.rows > 0 && s.sel >= s.top + s.rows {
         s.top = s.sel + 1 - s.rows;
     }
-    s.top = s.top.min(count().saturating_sub(s.rows));
-    InvalidateRect(s.hwnd, null(), 0);
+    s.top = s.top.min(s.items.len().saturating_sub(s.rows));
+    redraw();
 }
 
 unsafe fn select(i: usize) {
     let s = st();
     if i != s.sel {
         s.sel = i;
-        s.armed = false;
         s.note.clear();
     }
     scroll_to_sel();
 }
 
 unsafe fn move_sel(d: i32) {
-    if count() > 0 {
-        select((st().sel as i32 + d).clamp(0, count() as i32 - 1) as usize);
+    let n = st().items.len() as i32;
+    if n > 0 {
+        select((st().sel as i32 + d).clamp(0, n - 1) as usize);
     }
 }
 
-/// Mueve la ventana o cambia su tamaño con el ratón: guardar cómo quedó.
+/// Se movió la ventana o cambió su tamaño con el ratón: guardar cómo quedó.
 unsafe fn dragged() {
     let s = st();
     let Some(a) = s.drag.take() else { return };
@@ -650,6 +798,10 @@ unsafe fn dragged() {
         return;
     }
     set_monitor(MonitorFromWindow(s.hwnd, MONITOR_DEFAULTTONEAREST));
+    if s.settings {
+        s.anchor = ((b.left + b.right) / 2, b.top); // mover el panel no mueve la barra
+        return layout();
+    }
     let mut set = |i: usize, v: i32| s.cfg.0[i] = v.clamp(FIELDS[i].2, FIELDS[i].3);
     if w1 != w0 {
         set(config::WIDTH, ratio(w1, 96, s.dpi));
@@ -666,16 +818,19 @@ unsafe fn dragged() {
     changed();
 }
 
-fn open(target: &str, select: bool) {
+/// Carpeta de Windows. Se pregunta al sistema: las variables de entorno las puede cambiar cualquiera.
+fn windows_dir() -> String {
     let mut dir = [0u16; 260];
-    // La carpeta de Windows se pregunta al sistema: las variables de entorno las puede cambiar cualquiera.
-    let n = unsafe { GetWindowsDirectoryW(dir.as_mut_ptr(), 260) } as usize;
-    let explorer = String::from_utf16_lossy(&dir[..n.min(260)]) + "\\explorer.exe";
+    unsafe { GetWindowsDirectoryW(dir.as_mut_ptr(), 260) };
+    from_wide(&dir)
+}
+
+fn open(target: &str, select: bool) {
     // Lince corre como administrador; explorer.exe pasa la orden al Explorador ya abierto,
     // así lo que se abre NO hereda permisos de administrador.
     unsafe { AllowSetForegroundWindow(u32::MAX) };
     let arg = if select { format!("/select,\"{target}\"") } else { format!("\"{target}\"") };
-    let _ = std::process::Command::new(explorer).raw_arg(arg).spawn();
+    let _ = std::process::Command::new(windows_dir() + "\\explorer.exe").raw_arg(arg).spawn();
 }
 
 unsafe fn copy_text(t: &str) -> bool {
@@ -698,25 +853,43 @@ unsafe fn copy_text(t: &str) -> bool {
     ok
 }
 
-unsafe fn copy_sel() {
-    let s = st();
-    if let Some(it) = s.items.get(s.sel) {
-        let t = it.target.clone();
-        note(&if copy_text(&t) { format!("Copiado: {t}") } else { "Otro programa tiene ocupado el portapapeles".into() });
-    }
-}
-
-#[derive(PartialEq)]
-enum How {
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Act {
     Open,
     Folder,
     Admin,
+    Copy,
 }
 
-unsafe fn activate(how: How) {
+/// Botones que salen al pasar el ratón por un resultado, de izquierda a derecha.
+fn buttons(it: &Item) -> &'static [Act] {
+    match it.kind {
+        Kind::App => &[Act::Admin],
+        Kind::Calc => &[Act::Copy],
+        Kind::Setting => &[],
+        Kind::File if has_ext(&it.title, CAN_ADMIN) => &[Act::Admin, Act::Folder, Act::Copy],
+        Kind::File | Kind::Folder => &[Act::Folder, Act::Copy],
+    }
+}
+
+/// (icono, texto, atajo)
+fn describe(a: Act) -> (&'static str, &'static str, usize) {
+    match a {
+        Act::Open => ("", "Abrir", config::OPEN),
+        Act::Folder => ("\u{E838}", "Abrir su carpeta", config::FOLDER),
+        Act::Admin => ("\u{E7EF}", "Abrir como administrador", config::ADMIN),
+        Act::Copy => ("\u{E8C8}", "Copiar", config::COPY),
+    }
+}
+
+unsafe fn activate(act: Act) {
     let s = st();
     let Some(it) = s.items.get(s.sel) else { return };
     let (kind, title, target) = (it.kind, it.title.clone(), it.target.clone());
+    if act == Act::Copy || kind == Kind::Calc {
+        // Copiar no abre nada: la barra sigue ahí.
+        return note(&if copy_text(&target) { format!("Copiado: {target}") } else { "Otro programa tiene ocupado el portapapeles".into() });
+    }
     if target == OWN_SETTINGS {
         return set_settings(true);
     }
@@ -724,74 +897,24 @@ unsafe fn activate(how: How) {
     if matches!(kind, Kind::File | Kind::Folder) && !std::path::Path::new(&target).exists() {
         return note(&format!("«{title}» ya no existe"));
     }
-    match kind {
-        Kind::Calc => copy_sel(),
-        Kind::Folder | Kind::File if how == How::Folder => {
-            open(&target, true);
-            note(&format!("Mostrando «{title}» en su carpeta"));
+    if act == Act::Admin {
+        if kind != Kind::App && !(kind == Kind::File && has_ext(&title, CAN_ADMIN)) {
+            return note(&format!("«{title}» no es un programa: no se abre como administrador"));
         }
-        _ if how == How::Admin => {
-            if kind != Kind::App && !(kind == Kind::File && has_ext(&title, CAN_ADMIN)) {
-                return note(&format!("«{title}» no es un programa: no se abre como administrador"));
-            }
-            AllowSetForegroundWindow(u32::MAX);
-            ask(helper::RUN_ADMIN, 0, &target);
-            note(&format!("Abriendo «{title}» como administrador…"));
-        }
-        _ => {
-            open(&target, false);
-            note(&format!("Abriendo «{title}»…"));
-        }
+        AllowSetForegroundWindow(u32::MAX);
+        ask(helper::RUN_ADMIN, 0, &target);
+        note(&format!("Abriendo «{title}» como administrador…"));
+    } else if act == Act::Folder && matches!(kind, Kind::File | Kind::Folder) {
+        open(&target, true);
+        note(&format!("Mostrando «{title}» en su carpeta…"));
+    } else {
+        open(&target, false);
+        note(&format!("Abriendo «{title}»…"));
     }
-    if cfg(config::ONOPEN) == 1 {
-        hide();
-    }
-}
-
-/// Cambia el ajuste elegido. `d` = 0: Intro o clic.
-unsafe fn edit_setting(d: i32) {
-    let s = st();
-    let r = panel::row(s.sel, &s.disks);
-    s.note.clear();
-    match r {
-        Row::Combo(_) => {
-            if d == 0 {
-                hook::RECORDING.store(true, Relaxed);
-                note("Pulsa las teclas del atajo nuevo · Esc cancela");
-            }
-        }
-        Row::Reset => {
-            if d == 0 && s.armed {
-                s.armed = false;
-                s.cfg = Config::default();
-                changed();
-                note("Todo como al principio");
-            } else if d == 0 {
-                s.armed = true;
-                note("Pulsa otra vez para borrar todos tus ajustes");
-            }
-        }
-        _ => {
-            panel::change(r, &mut s.cfg, if d == 0 { 1 } else { d });
-            changed();
-        }
-    }
-}
-
-unsafe fn recorded(combo: i32) {
-    let s = st();
-    if combo == VK_ESCAPE as i32 {
-        hook::RECORDING.store(false, Relaxed);
-        return note("");
-    }
-    let Row::Combo(i) = panel::row(s.sel, &s.disks) else { return };
-    match panel::set_combo(&mut s.cfg, i, combo) {
-        Ok(()) => {
-            hook::RECORDING.store(false, Relaxed);
-            note("Atajo guardado");
-            changed();
-        }
-        Err(e) => note(&e), // sigue esperando otro
+    match cfg(config::ONOPEN) {
+        config::SOFT => leave(900, 250),
+        config::STAY => s.keep = Some(Instant::now()),
+        _ => hide(),
     }
 }
 
@@ -800,13 +923,27 @@ unsafe fn recorded(combo: i32) {
 unsafe fn on_key(vk: u16, held: bool) -> bool {
     let s = st();
     rest_later();
+    if s.fade.is_some() && (held || vk == VK_RETURN) {
+        return true; // ya se está abriendo
+    }
+    if !hook::is_modifier(vk as u32) {
+        stay();
+    }
     let combo = hook::mods(GetKeyState) | (vk & 0xFF) as i32;
-    if held && (vk == VK_RETURN || s.cfg.0[config::OPEN..=config::CONFIG].contains(&combo) || (0x31..=0x39).contains(&vk) && combo & CTRL != 0) {
+    let digit = (0x31..=0x39).contains(&vk) && combo & !0xFF == CTRL;
+    if held && (vk == VK_RETURN || digit || s.cfg.0[config::OPEN..=config::CONFIG].contains(&combo)) {
         return true;
     }
     if combo == cfg(config::CONFIG) {
         set_settings(!s.settings);
         return true;
+    }
+    if s.settings {
+        if vk == VK_ESCAPE {
+            set_settings(false);
+            return true;
+        }
+        return panel::key(vk, combo & SHIFT != 0);
     }
     match vk {
         VK_DOWN => move_sel(1),
@@ -814,16 +951,9 @@ unsafe fn on_key(vk: u16, held: bool) -> bool {
         VK_TAB => move_sel(if combo & SHIFT != 0 { -1 } else { 1 }),
         VK_NEXT => move_sel(s.rows as i32),
         VK_PRIOR => move_sel(-(s.rows as i32)),
-        _ if s.settings => match vk {
-            VK_ESCAPE => set_settings(false),
-            VK_LEFT => edit_setting(-1),
-            VK_RIGHT => edit_setting(1),
-            VK_RETURN | VK_SPACE => edit_setting(0),
-            _ => return false,
-        },
-        _ if combo == cfg(config::OPEN) => activate(How::Open),
-        _ if combo == cfg(config::FOLDER) => activate(How::Folder),
-        _ if combo == cfg(config::ADMIN) => activate(How::Admin),
+        _ if combo == cfg(config::OPEN) => activate(Act::Open),
+        _ if combo == cfg(config::FOLDER) => activate(Act::Folder),
+        _ if combo == cfg(config::ADMIN) => activate(Act::Admin),
         _ if combo == cfg(config::COPY) => {
             // Con texto seleccionado copia el texto; si no, la ruta (o el resultado).
             let (mut a, mut b) = (0u32, 0u32);
@@ -831,22 +961,22 @@ unsafe fn on_key(vk: u16, held: bool) -> bool {
             if a != b {
                 return false;
             }
-            copy_sel();
+            activate(Act::Copy);
         }
         VK_ESCAPE => hide(),
-        VK_RETURN if combo & SHIFT != 0 => activate(How::Folder),
-        VK_RETURN => activate(How::Open),
+        VK_RETURN if combo & SHIFT != 0 => activate(Act::Folder),
+        VK_RETURN => activate(Act::Open),
         // El cuadro de texto clásico no trae ni Ctrl+A ni Ctrl+Retroceso.
         0x41 if combo == CTRL | 0x41 => {
             SendMessageW(s.edit, EM_SETSEL, 0, -1);
         }
         VK_BACK if combo == CTRL | VK_BACK as i32 => delete_word(),
         // Ctrl+1…9: abrir esa fila directamente.
-        0x31..=0x39 if combo & !0xFF == CTRL => {
+        _ if digit => {
             let i = s.top + (vk - 0x31) as usize;
             if i < s.items.len() && i < s.top + s.rows {
                 select(i);
-                activate(How::Open);
+                activate(Act::Open);
             }
         }
         _ => return false,
@@ -895,36 +1025,11 @@ unsafe fn icon_of(it: &Item) -> Option<HICON> {
     None
 }
 
-unsafe fn text(dc: HDC, t: &str, l: i32, top: i32, r: i32, b: i32, fmt: u32) {
-    if t.is_empty() {
-        return; // DrawTextW lee memoria inválida con el puntero de un Vec vacío
-    }
-    let v: Vec<u16> = t.encode_utf16().collect();
-    let mut rc = RECT { left: l, top, right: r, bottom: b };
-    DrawTextW(dc, v.as_ptr(), v.len() as i32, &mut rc, fmt | DT_SINGLELINE | DT_NOPREFIX);
-}
-
-unsafe fn fill(dc: HDC, l: i32, t: i32, r: i32, b: i32, color: u32) {
-    let br = CreateSolidBrush(color);
-    FillRect(dc, &RECT { left: l, top: t, right: r, bottom: b }, br);
-    DeleteObject(br);
-}
-
-unsafe fn pen(dc: HDC, font: usize, color: u32) {
-    SelectObject(dc, st().fonts[font]);
-    SetTextColor(dc, color);
-}
-
-/// Título y, debajo, la explicación o la carpeta.
-unsafe fn two_lines(dc: HDC, title: &str, sub: &str, l: i32, y: i32, r: i32, cut: u32) {
-    let p = st().pal;
-    pen(dc, 1, p.text);
-    if sub.is_empty() {
-        return text(dc, title, l, y, r, y + px(ROW), DT_VCENTER | DT_END_ELLIPSIS);
-    }
-    text(dc, title, l, y + px(7), r, y + px(29), DT_END_ELLIPSIS);
-    pen(dc, 2, p.sub);
-    text(dc, sub, l, y + px(28), r, y + px(47), cut);
+/// Color de acento de Windows, o uno neutro si no se distinguiría del fondo.
+pub fn accent() -> u32 {
+    let s = st();
+    let light = |c: u32| ((c & 255) * 3 + (c >> 8 & 255) * 6 + (c >> 16 & 255)) as i32 / 10;
+    if (light(s.accent) - light(s.pal.bg)).abs() < 70 { s.pal.strong } else { s.accent }
 }
 
 unsafe fn paint() {
@@ -933,78 +1038,77 @@ unsafe fn paint() {
     let hdc = BeginPaint(s.hwnd, &mut ps);
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(s.hwnd, &mut rc);
-    let dc = CreateCompatibleDC(hdc);
-    let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
-    let old = SelectObject(dc, bmp);
-    FillRect(dc, &rc, s.bg);
-    SetBkMode(dc, TRANSPARENT as _);
-    let (p, y0) = (s.pal, px(HEADER));
-    pen(dc, 3, p.sub);
-    text(dc, if s.settings { "\u{E713}" } else { "\u{E721}" }, px(18), 0, px(50), y0, DT_VCENTER);
-    // Botones: configuración (o volver) y cerrar.
-    let bx = rc.right - px(8 + BUTTON);
-    text(dc, if s.settings { "\u{E72B}" } else { "\u{E713}" }, bx - px(BUTTON), 0, bx, y0, DT_VCENTER | DT_CENTER);
-    text(dc, "\u{E711}", bx, 0, bx + px(BUTTON), y0, DT_VCENTER | DT_CENTER);
+    let (p, y0, mid) = (s.pal, px(HEADER), DT_VCENTER | DT_CENTER);
+    let c = Canvas::new(hdc, rc.right, rc.bottom, p.bg);
+    // Cabecera: lupa (o volver), configuración y cerrar.
+    let button = |hit: Hit, glyph: &str| {
+        let r = button_rect(hit, rc.right);
+        if s.hover == hit {
+            c.round(r, px(6), p.sel);
+        }
+        c.text(s.fonts[3], if s.hover == hit { p.text } else { p.sub }, glyph, r, mid);
+    };
+    button(Hit::Close, "\u{E711}");
     if s.settings {
-        pen(dc, 0, p.text);
-        text(dc, "Configuración de Lince", px(52), 0, bx - px(BUTTON), y0, DT_VCENTER | DT_END_ELLIPSIS);
-    }
-    if rc.bottom > y0 {
-        fill(dc, 0, y0, rc.right, y0 + 1, p.line);
-    }
-    if let Some(msg) = s.status {
-        pen(dc, 2, p.sub);
-        text(dc, msg, px(52), y0, rc.right - px(16), y0 + px(STATUS), DT_VCENTER | DT_END_ELLIPSIS);
-    }
-    for i in s.top..count().min(s.top + s.rows) {
-        let y = y0 + px(GAP / 2) + (i - s.top) as i32 * px(ROW);
-        if i == s.sel {
-            fill(dc, px(6), y, rc.right - px(6), y + px(ROW), p.sel);
-            fill(dc, px(6), y + px(16), px(9), y + px(ROW) - px(16), accent());
+        button(Hit::Back, "\u{E72B}");
+        c.text(s.fonts[0], p.text, "Configuración", [px(56), 0, rc.right - px(60), y0], DT_VCENTER);
+        panel::paint(&c);
+    } else {
+        button(Hit::Gear, "\u{E713}");
+        c.text(s.fonts[3], p.sub, "\u{E721}", [px(10), 0, px(50), y0], mid);
+        if rc.bottom > y0 {
+            c.round([0, y0, rc.right, y0 + 1], 0, p.line);
         }
-        if s.settings {
-            paint_setting(dc, i, y, rc.right);
-        } else {
-            paint_item(dc, i, y, rc.right);
+        if let Some(msg) = s.status {
+            c.text(s.fonts[2], p.sub, msg, [px(52), y0, rc.right - px(16), y0 + px(STATUS)], DT_VCENTER | DT_END_ELLIPSIS);
+        }
+        for i in s.top..s.items.len().min(s.top + s.rows) {
+            paint_item(&c, i, rc.right);
+        }
+        if s.rows > 0 {
+            paint_footer(&c, rc.right, rc.bottom);
         }
     }
-    if s.rows > 0 && count() > 0 {
-        // Marca de por dónde va la lista.
-        let (n, rows, track) = (count() as i32, s.rows as i32, s.rows as i32 * px(ROW));
-        if n > rows {
-            let (t, len) = (track * s.top as i32 / n, (track * rows / n).max(px(16)));
-            let t = y0 + px(GAP / 2) + t.min(track - len);
-            fill(dc, rc.right - px(4), t, rc.right - px(2), t + len, p.sub);
-        }
-        let fy = rc.bottom - px(FOOTER);
-        fill(dc, 0, fy, rc.right, fy + 1, p.line);
-        let hint = if !s.note.is_empty() {
-            s.note.clone()
-        } else if s.settings {
-            "↑ ↓ elegir · ← → cambiar · Intro editar · Esc volver".into()
-        } else {
-            let k = |i| config::combo_name(cfg(i));
-            format!("Intro abrir · {} carpeta · {} administrador · {} copiar ruta", k(config::FOLDER), k(config::ADMIN), k(config::COPY))
-        };
-        pen(dc, 2, if s.note.is_empty() { p.sub } else { p.text });
-        text(dc, &hint, px(16), fy, rc.right - px(16), rc.bottom, DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
-    }
-    BitBlt(hdc, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    c.finish(hdc);
     EndPaint(s.hwnd, &ps);
 }
 
-unsafe fn paint_item(dc: HDC, i: usize, y: i32, right: i32) {
+fn button_rect(h: Hit, right: i32) -> Rc {
+    let (t, b) = (px((HEADER - BUTTON) / 2), px((HEADER + BUTTON) / 2));
+    match h {
+        Hit::Back => [px(8), t, px(8 + BUTTON), b],
+        Hit::Gear => [right - px(10 + 2 * BUTTON), t, right - px(10 + BUTTON), b],
+        _ => [right - px(8 + BUTTON), t, right - px(8), b],
+    }
+}
+
+fn row_rect(i: usize, right: i32) -> Rc {
+    let y = px(HEADER) + px(GAP / 2) + (i - st().top) as i32 * px(ROW);
+    [px(6), y, right - px(6), y + px(ROW)]
+}
+
+/// Botón `n` de los `of` que lleva una fila.
+fn row_button(i: usize, n: usize, of: usize, right: i32) -> Rc {
+    let r = row_rect(i, right);
+    let x = r[2] - px(8) - (of - n) as i32 * px(36);
+    [x, r[1] + px(10), x + px(34), r[3] - px(10)]
+}
+
+unsafe fn paint_item(c: &Canvas, i: usize, right: i32) {
     let s = st();
     let (p, it) = (s.pal, &s.items[i]);
+    let r = row_rect(i, right);
+    let [_, y, _, b] = r;
+    let over = matches!(s.hover, Hit::Row(h) | Hit::Button(h, _) if h == i);
+    if i == s.sel {
+        c.round(r, px(6), p.sel);
+        c.round([r[0], y + px(16), r[0] + px(3), b - px(16)], px(1), accent());
+    } else if over {
+        c.round(r, px(6), p.card);
+    }
     match icon_of(it) {
         None => {}
-        Some(h) if !h.is_null() => {
-            let sz = px(32);
-            DrawIconEx(dc, px(30) - sz / 2, y + (px(ROW) - sz) / 2, h, sz, sz, 0, null_mut(), DI_NORMAL);
-        }
+        Some(h) if !h.is_null() => c.icon(h, px(14), y + (px(ROW) - px(32)) / 2, px(32)),
         _ => {
             let glyph = match it.kind {
                 Kind::Calc => "\u{E8EF}",
@@ -1013,103 +1117,173 @@ unsafe fn paint_item(dc: HDC, i: usize, y: i32, right: i32) {
                 Kind::Folder => "\u{E8B7}",
                 Kind::File => "\u{E8A5}",
             };
-            pen(dc, 3, if it.kind == Kind::Calc || it.kind == Kind::Setting { accent() } else { p.sub });
-            text(dc, glyph, px(14), y, px(46), y + px(ROW), DT_VCENTER | DT_CENTER);
+            let color = if it.kind == Kind::Calc || it.kind == Kind::Setting { accent() } else { p.sub };
+            c.text(s.fonts[3], color, glyph, [px(14), y, px(46), b], DT_VCENTER | DT_CENTER);
         }
     }
-    let r = right - px(16);
-    pen(dc, 2, p.sub);
-    text(dc, &tag(it), r - px(TAG), y, r - px(18), y + px(ROW), DT_VCENTER | DT_RIGHT);
-    if i - s.top < 9 {
-        // Número para Ctrl+1…9.
-        text(dc, &(i - s.top + 1).to_string(), r - px(14), y, r, y + px(ROW), DT_VCENTER | DT_RIGHT);
+    let end = right - px(16);
+    let list = buttons(it);
+    if over && !list.is_empty() {
+        for (n, a) in list.iter().enumerate() {
+            let q = row_button(i, n, list.len(), right);
+            let hot = s.hover == Hit::Button(i, n);
+            c.frame(q, px(5), p.key_edge, if hot { p.key_edge } else { p.key });
+            c.text(s.fonts[4], if hot { p.text } else { p.sub }, describe(*a).0, q, DT_VCENTER | DT_CENTER);
+        }
+    } else {
+        c.text(s.fonts[2], p.sub, &tag(it), [end - px(TAG), y, end - px(18), b], DT_VCENTER | DT_RIGHT);
+        if i - s.top < 9 {
+            // Número para Ctrl+1…9.
+            c.text(s.fonts[2], p.sub, &(i - s.top + 1).to_string(), [end - px(14), y, end, b], DT_VCENTER | DT_RIGHT);
+        }
     }
-    two_lines(dc, &it.title, &it.sub, px(58), y, r - px(TAG), DT_PATH_ELLIPSIS);
+    let (l, e) = (px(58), end - px(TAG));
+    if it.sub.is_empty() {
+        c.text(s.fonts[1], p.text, &it.title, [l, y, e, b], DT_VCENTER | DT_END_ELLIPSIS);
+    } else {
+        c.text(s.fonts[1], p.text, &it.title, [l, y + px(7), e, y + px(29)], DT_END_ELLIPSIS);
+        c.text(s.fonts[2], p.sub, &it.sub, [l, y + px(28), e, y + px(47)], DT_PATH_ELLIPSIS);
+    }
 }
 
-unsafe fn paint_setting(dc: HDC, i: usize, y: i32, right: i32) {
+/// Pie: el último aviso o las teclas que se pueden usar. Marca al lado de por dónde va la lista.
+unsafe fn paint_footer(c: &Canvas, right: i32, bottom: i32) {
     let s = st();
-    let (p, r) = (s.pal, panel::row(i, &s.disks));
-    let (title, sub, value) = panel::texts(r, &s.cfg);
-    let (l, rr) = (right - px(16 + VALUE), right - px(16));
-    let recording = i == s.sel && hook::RECORDING.load(Relaxed);
-    pen(dc, 1, if recording { accent() } else { p.text });
-    text(dc, if recording { "Pulsa las teclas…" } else { &value }, l, y, rr, y + px(ROW), DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
-    if matches!(r, Row::Preset | Row::Field(_)) && !panel::is_toggle(r) {
-        pen(dc, 3, p.sub);
-        text(dc, "\u{E76B}", l, y, l + px(24), y + px(ROW), DT_VCENTER);
-        text(dc, "\u{E76C}", rr - px(24), y, rr, y + px(ROW), DT_VCENTER | DT_RIGHT);
+    let p = s.pal;
+    let (n, rows, track) = (s.items.len() as i32, s.rows as i32, s.rows as i32 * px(ROW));
+    if n > rows {
+        let len = (track * rows / n).max(px(16));
+        let t = px(HEADER) + px(GAP / 2) + (track * s.top as i32 / n).min(track - len);
+        c.round([right - px(4), t, right - px(2), t + len], px(1), p.sub);
     }
-    two_lines(dc, &title, sub, px(20), y, l - px(8), DT_END_ELLIPSIS);
-}
-
-/// Color de acento de Windows, o el gris del texto si no se distinguiría del fondo.
-fn accent() -> u32 {
-    let s = st();
-    let light = |c: u32| ((c & 255) * 3 + (c >> 8 & 255) * 6 + (c >> 16 & 255)) as i32 / 10;
-    if (light(s.accent) - light(s.pal.bg)).abs() < 70 { s.pal.sub } else { s.accent }
+    let (y, f) = (bottom - px(FOOTER), s.fonts[2]);
+    c.round([0, y, right, y + 1], 0, p.line);
+    let middle = (y + bottom) / 2;
+    if !s.note.is_empty() {
+        return c.text(f, p.text, &s.note, [px(16), y, right - px(16), bottom], DT_VCENTER | DT_END_ELLIPSIS);
+    }
+    let copy = if s.items.get(s.sel).is_some_and(|i| i.kind == Kind::Calc) { "Copiar" } else { "Copiar ruta" };
+    let mut keys = vec![(VK_RETURN as i32, "Abrir"), (cfg(config::FOLDER), "Carpeta"), (cfg(config::COPY), copy), (cfg(config::ADMIN), "Administrador")];
+    if let Hit::Button(i, b) = s.hover {
+        // Explica el botón que se está señalando.
+        if let Some(a) = s.items.get(i).and_then(|it| buttons(it).get(b)) {
+            let (_, name, key) = describe(*a);
+            keys = vec![(cfg(key), name)];
+        }
+    }
+    let mut x = px(14);
+    for (combo, name) in keys {
+        let caps: i32 = config::combo_keys(combo).iter().map(|k| (c.width(f, k) + px(14)).max(px(20)) + px(4)).sum();
+        let e = x + caps + px(3) + c.width(f, name);
+        if e > right - px(8) {
+            break; // barra estrecha: solo las que caben enteras
+        }
+        panel::keycaps(c, combo, x + caps - px(4), middle, 20);
+        c.text(f, p.sub, name, [x + caps + px(3), y, e + px(4), bottom], DT_VCENTER);
+        x = e + px(18);
+    }
 }
 
 fn point(lp: LPARAM) -> (i32, i32) {
     (lp as i16 as i32, (lp >> 16) as i16 as i32)
 }
 
+unsafe fn hit(x: i32, y: i32) -> Hit {
+    let s = st();
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(s.hwnd, &mut rc);
+    let inside = |r: Rc| (r[0]..r[2]).contains(&x) && (r[1]..r[3]).contains(&y);
+    let head = if s.settings { [Hit::Back, Hit::Close] } else { [Hit::Gear, Hit::Close] };
+    if let Some(h) = head.into_iter().find(|&h| inside(button_rect(h, rc.right))) {
+        return h;
+    }
+    if s.settings {
+        return panel::hit(x, y);
+    }
+    for i in s.top..s.items.len().min(s.top + s.rows) {
+        if inside(row_rect(i, rc.right)) {
+            let n = buttons(&s.items[i]).len();
+            return (0..n).find(|&b| inside(row_button(i, b, n, rc.right))).map_or(Hit::Row(i), |b| Hit::Button(i, b));
+        }
+    }
+    Hit::Nothing
+}
+
 unsafe fn click(x: i32, y: i32, right_button: bool) {
     let s = st();
     rest_later();
+    // Doble clic por costumbre: el segundo no cuenta (salvo en el panel, donde se pulsa seguido).
+    let now = GetMessageTime();
+    let double = now.wrapping_sub(std::mem::replace(&mut s.clicked, now)) < GetDoubleClickTime() as i32;
+    let h = hit(x, y);
+    if double && (!matches!(h, Hit::Ctl(..)) || s.armed) {
+        return;
+    }
+    stay();
     if hook::RECORDING.swap(false, Relaxed) {
         note("");
     }
-    // Doble clic por costumbre: el segundo no cuenta (salvo para subir y bajar valores).
-    let now = GetMessageTime();
-    let double = now.wrapping_sub(std::mem::replace(&mut s.clicked, now)) < GetDoubleClickTime() as i32;
-    let mut rc: RECT = std::mem::zeroed();
-    GetClientRect(s.hwnd, &mut rc);
-    if y < px(HEADER) {
-        if double {
-            return;
+    match h {
+        Hit::Row(i) | Hit::Button(i, _) if right_button => {
+            select(i);
+            activate(Act::Folder);
         }
-        let from_right = rc.right - px(8) - x;
-        if right_button {
-        } else if from_right < px(BUTTON) {
-            hide();
-        } else if from_right < px(2 * BUTTON) {
-            set_settings(!s.settings);
+        _ if right_button => {}
+        Hit::Back => set_settings(false),
+        Hit::Gear => set_settings(true),
+        Hit::Close => hide(),
+        Hit::Row(i) => {
+            select(i);
+            activate(Act::Open);
         }
-        return;
+        Hit::Button(i, b) => {
+            select(i);
+            if let Some(a) = s.items.get(i).and_then(|it| buttons(it).get(b)) {
+                activate(*a);
+            }
+        }
+        Hit::Ctl(i, part) => {
+            if panel::mouse_down(i, part, x, y) {
+                s.grab = Some(i);
+                SetCapture(s.hwnd);
+                redraw();
+            }
+        }
+        Hit::Nothing => {}
     }
-    let vi = (y - px(HEADER) - px(GAP / 2)).max(0) as usize / px(ROW) as usize;
-    if vi >= s.rows || s.top + vi >= count() {
-        return;
+}
+
+unsafe fn mouse_move(x: i32, y: i32) {
+    let s = st();
+    if let Some(i) = s.grab {
+        return panel::mouse_drag(i, x, y);
     }
-    select(s.top + vi);
-    if double && (!s.settings || s.armed) {
-        return;
-    }
-    if !s.settings {
-        // clic derecho = abrir la carpeta que lo contiene
-        return activate(if right_button { How::Folder } else { How::Open });
-    }
-    let r = panel::row(s.sel, &s.disks);
-    let left = rc.right - px(16 + VALUE);
-    if right_button {
-    } else if matches!(r, Row::Combo(_) | Row::Reset) || panel::is_toggle(r) {
-        edit_setting(0);
-    } else if x >= left {
-        edit_setting(if x < left + px(VALUE / 2) { -1 } else { 1 });
+    let h = hit(x, y);
+    if h != s.hover {
+        if s.hover == Hit::Nothing {
+            let mut t: TRACKMOUSEEVENT = std::mem::zeroed();
+            t.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+            t.dwFlags = TME_LEAVE;
+            t.hwndTrack = s.hwnd;
+            TrackMouseEvent(&mut t);
+        }
+        s.hover = h;
+        rest_later();
+        redraw();
     }
 }
 
 /// Bordes para estirar; cabecera y pie para mover.
 unsafe fn hit_test(lp: LPARAM) -> u32 {
+    let s = st();
     let (x, y) = point(lp);
     let mut p = POINT { x, y };
-    ScreenToClient(st().hwnd, &mut p);
+    ScreenToClient(s.hwnd, &mut p);
     let mut rc: RECT = std::mem::zeroed();
-    GetClientRect(st().hwnd, &mut rc);
+    GetClientRect(s.hwnd, &mut rc);
     let e = px(EDGE);
-    let list = st().rows > 0;
-    let (l, r) = (p.x < e, p.x >= rc.right - e);
+    let list = s.rows > 0;
+    let (l, r) = (!s.settings && p.x < e, !s.settings && p.x >= rc.right - e);
     let (t, b) = (list && p.y < e, list && p.y >= rc.bottom - e);
     match (l, r, t, b) {
         (true, _, true, _) => HTTOPLEFT,
@@ -1120,10 +1294,33 @@ unsafe fn hit_test(lp: LPARAM) -> u32 {
         (_, true, ..) => HTRIGHT,
         (_, _, true, _) => HTTOP,
         (.., true) => HTBOTTOM,
-        _ if p.y < px(HEADER) && p.x < rc.right - px(8 + 2 * BUTTON) => HTCAPTION,
-        _ if list && p.y >= rc.bottom - px(FOOTER) => HTCAPTION,
+        _ if hit(p.x, p.y) != Hit::Nothing => HTCLIENT,
+        _ if p.y < px(HEADER) || list && p.y >= rc.bottom - px(FOOTER) => HTCAPTION,
         _ => HTCLIENT,
     }
+}
+
+static EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
+
+/// Cuadro de texto de Windows más un texto guía cuando está vacío.
+unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let old: WNDPROC = std::mem::transmute(EDIT_PROC.load(Relaxed));
+    let r = CallWindowProcW(old, h, m, wp, lp);
+    if m == WM_PAINT && !ST.is_null() && GetWindowTextLengthW(h) == 0 {
+        let s = st();
+        let dc = GetDC(h);
+        let f = SelectObject(dc, s.fonts[0]);
+        SetTextColor(dc, s.pal.hint);
+        SetBkMode(dc, TRANSPARENT as _);
+        let t: Vec<u16> = "Busca programas, archivos, ajustes o haz una cuenta".encode_utf16().collect();
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(h, &mut rc);
+        rc.left += px(3); // el cursor va justo antes
+        DrawTextW(dc, t.as_ptr(), t.len() as i32, &mut rc, DT_SINGLELINE | DT_END_ELLIPSIS);
+        SelectObject(dc, f);
+        ReleaseDC(h, dc);
+    }
+    r
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1140,13 +1337,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             return s.bg as LRESULT;
         }
         WM_COMMAND if (wp >> 16) as u32 == EN_CHANGE => {
+            if GetWindowTextLengthW(s.edit) < 2 {
+                InvalidateRect(s.edit, null(), 1); // aparece o desaparece el texto guía
+            }
             if s.visible && !s.settings {
                 rest_later();
                 refresh(false);
             }
         }
         WM_APP_SHOW => {
-            if wp == 0 && s.visible && GetForegroundWindow() == h {
+            if wp == 0 && s.visible && s.fade.is_none() && GetForegroundWindow() == h {
                 hide(); // el atajo otra vez = cerrar
             } else {
                 if lp == 1 {
@@ -1158,9 +1358,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_APP_CHAR => {
             SendMessageW(s.edit, WM_CHAR, wp, 0);
         }
-        WM_APP_COMBO => recorded(wp as i32),
+        WM_APP_COMBO => panel::recorded(wp as i32),
         WM_APP_INDEX => {
-            if s.visible && !s.settings {
+            if s.visible && s.settings {
+                if !s.disks.is_empty() {
+                    s.disks = disk::list();
+                }
+                redraw();
+            } else if s.visible {
                 refresh(true);
             }
             rest_later();
@@ -1168,7 +1373,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_APP_ICON => {
             if let Some(i) = s.icons.iter_mut().find(|i| i.id as isize == lp && i.icon.is_none()) {
                 i.icon = Some(if wp == 0 { null_mut() } else { CopyIcon(wp as HICON) });
-                InvalidateRect(h, null(), 0);
+                redraw();
             }
         }
         WM_COPYDATA => {
@@ -1184,30 +1389,73 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_ACTIVATE => {
             if (wp & 0xFFFF) as u32 != WA_INACTIVE {
                 focus();
-            } else {
-                hook::RECORDING.store(false, Relaxed);
-                if cfg(config::OUTSIDE) == 1 {
-                    hide();
+            } else if s.visible && s.fade.is_none() {
+                let kept = s.keep.is_some_and(|t| t.elapsed().as_secs() < 5);
+                let recording = hook::RECORDING.swap(false, Relaxed);
+                if cfg(config::OUTSIDE) == 1 && !kept && !recording {
+                    leave(0, 120); // clic en otra parte
                 }
+                redraw();
             }
         }
         WM_TIMER if wp == T_REST => rest(),
+        WM_TIMER if wp == T_FADE => fade_step(),
+        WM_TIMER if wp == T_DISKS => {
+            KillTimer(h, T_DISKS);
+            disk::scan();
+        }
+        WM_DEVICECHANGE => {
+            if wp as u32 == DBT_DEVICEQUERYREMOVE && lp != 0 {
+                let d = &*(lp as *const DEV_BROADCAST_HANDLE);
+                if d.dbch_devicetype == DBT_DEVTYP_HANDLE {
+                    disk::eject(d.dbch_handle as isize);
+                }
+            }
+            // Con calma: un disco recién conectado tarda en estar listo, y uno recién soltado, en irse.
+            SetTimer(h, T_DISKS, 4000, None);
+            return 1;
+        }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             let (x, y) = point(lp);
             click(x, y, m == WM_RBUTTONDOWN);
         }
+        WM_MOUSEMOVE => {
+            let (x, y) = point(lp);
+            mouse_move(x, y);
+        }
+        WM_LBUTTONUP if s.grab.is_some() => {
+            ReleaseCapture();
+        }
+        WM_CAPTURECHANGED if s.grab.take().is_some() => changed(),
+        WM_MOUSELEAVE => {
+            s.hover = Hit::Nothing;
+            redraw();
+        }
         WM_MOUSEWHEEL => {
             rest_later();
+            stay();
             s.wheel -= (wp >> 16) as i16 as i32;
             let d = s.wheel / 40; // una muesca = 120 = 3 filas
             s.wheel %= 40;
-            s.top = (s.top as i32 + d).clamp(0, count().saturating_sub(s.rows) as i32) as usize;
-            InvalidateRect(h, null(), 0);
+            s.top = (s.top as i32 + d).clamp(0, s.items.len().saturating_sub(s.rows) as i32) as usize;
+            redraw();
         }
         WM_NCHITTEST => return hit_test(lp) as LRESULT,
-        WM_SETCURSOR if (lp & 0xFFFF) as u32 == HTCAPTION => {
-            SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
+        WM_SETCURSOR if matches!((lp & 0xFFFF) as u32, HTCAPTION | HTCLIENT) && wp == h as usize => {
+            let mut p = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut p);
+            ScreenToClient(h, &mut p);
+            let id = match hit(p.x, p.y) {
+                _ if (lp & 0xFFFF) as u32 == HTCAPTION => IDC_SIZEALL,
+                Hit::Nothing => IDC_ARROW,
+                _ => IDC_HAND,
+            };
+            SetCursor(LoadCursorW(null_mut(), id));
             return 1;
+        }
+        WM_NCLBUTTONDOWN => {
+            stay();
+            return DefWindowProcW(h, m, wp, lp);
         }
         WM_ENTERSIZEMOVE => {
             let mut r: RECT = std::mem::zeroed();
