@@ -4,6 +4,7 @@
 
 // shortcut: rutas con C:\Windows fijo; si algún día hace falta otra unidad, leer %SystemRoot%.
 pub const SETTINGS: &[(&str, &str, &str)] = &[
+    ("Configuración de Lince", "ajustes lince atajos teclas barra posicion tamano tema", crate::ui::OWN_SETTINGS),
     ("Wi-Fi", "wifi red inalambrica internet conexion", "ms-settings:network-wifi"),
     ("Red e Internet", "red internet ethernet ip conexion", "ms-settings:network-status"),
     ("VPN", "vpn red privada", "ms-settings:network-vpn"),

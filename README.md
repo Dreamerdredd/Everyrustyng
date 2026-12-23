@@ -1,8 +1,8 @@
 # Everyrusthing
 
-Buscador de archivos, aplicaciones y ajustes para Windows escrito en Rust, pensado para gastar muy poca memoria. El ejecutable se llama **Lince** (`lince.exe`, unos 400 KB, sin dependencias externas).
+Buscador de archivos, aplicaciones y ajustes para Windows escrito en Rust, pensado para gastar muy poca memoria. El ejecutable se llama **Lince** (`lince.exe`, unos 550 KB, sin dependencias externas).
 
-Sustituye a la búsqueda del menú Inicio: pulsa **Win+S** o empieza a escribir con el menú Inicio abierto y aparece una barra abajo al centro.
+Sustituye a la búsqueda del menú Inicio: pulsa **Win+S** o empieza a escribir con el menú Inicio abierto y aparece una barra abajo al centro. La barra se puede mover, estirar y dejar a la vista el tiempo que quieras.
 
 ## Qué encuentra
 
@@ -17,13 +17,22 @@ Cada resultado lleva a la derecha qué es: Aplicación, Programa, Carpeta, Acces
 
 | Acción | Tecla |
 |---|---|
-| Abrir / cerrar | Win+S, o escribir con el menú Inicio abierto |
-| Moverse por los resultados | ↑ ↓, RePág, AvPág |
-| Abrir | Intro o clic |
-| Abrir la carpeta que lo contiene | Ctrl+Intro, Mayús+Intro o clic derecho |
-| Ejecutar como administrador | Ctrl+Mayús+Intro |
-| Copiar la ruta (o el resultado de la calculadora) | Ctrl+C |
-| Cerrar | Esc o hacer clic fuera |
+| Abrir / cerrar la barra | **Win+S**, o escribir con el menú Inicio abierto |
+| Moverse por los resultados | Tab y Mayús+Tab, ↑ ↓, RePág, AvPág o la rueda |
+| Abrir | Intro, **Ctrl+Espacio** o clic |
+| Abrir directamente el resultado 1 a 9 | Ctrl+1 … Ctrl+9 |
+| Abrir la carpeta que lo contiene | **Ctrl+Intro**, Mayús+Intro o clic derecho |
+| Ejecutar como administrador | **Ctrl+Mayús+Intro** |
+| Copiar la ruta (o el resultado de la calculadora) | **Ctrl+C** |
+| Configuración | **Ctrl+,** o el engranaje |
+| Cerrar | Esc, la X o el mismo atajo que la abre |
+
+Los atajos en negrita se pueden cambiar.
+
+La barra no se cierra al hacer clic en otra parte ni al abrir un resultado. Las dos cosas se pueden activar en Configuración.
+
+- **Moverla:** arrástrala desde la lupa o desde el pie. Recuerda el sitio.
+- **Cambiar el tamaño:** arrastra los lados (ancho) o el borde de arriba o de abajo (filas).
 
 Sintaxis de búsqueda:
 
@@ -32,6 +41,31 @@ Sintaxis de búsqueda:
 - `carpeta\ nombre`: busca `nombre` solo dentro de rutas que contengan `carpeta`.
 - Siglas para apps: `vsc` encuentra Visual Studio Code.
 - Sin mayúsculas ni tildes: `musica` encuentra `Música`.
+
+## Configuración
+
+Se abre con el engranaje, con Ctrl+, o buscando «lince». Cada cambio se aplica al momento.
+
+- **Preajuste de atajos**, pensados para no separar los dedos:
+
+  | | Clásico | Mano izquierda | Fila central |
+  |---|---|---|---|
+  | Mostrar la barra | Win+S | Alt+Espacio | Alt+Espacio |
+  | Abrir | Ctrl+Espacio | Ctrl+Espacio | Ctrl+J |
+  | Abrir su carpeta | Ctrl+Intro | Ctrl+D | Ctrl+K |
+  | Como administrador | Ctrl+Mayús+Intro | Ctrl+E | Ctrl+L |
+  | Copiar la ruta | Ctrl+C | Ctrl+C | Ctrl+C |
+  | Configuración | Ctrl+, | Ctrl+G | Ctrl+, |
+
+  *Mano izquierda* deja la derecha en el ratón. *Fila central* pone abrir, carpeta y administrador en J, K y L.
+- **Cada atajo por separado:** Intro sobre la fila y pulsa las teclas nuevas. Avisa si ya está en uso y no deja elegir los que estropearían otros programas (Ctrl+C global, Alt+F4…).
+- **Posición** (abajo, centro, arriba o libre), **ancho**, **filas visibles** y **tamaño** del texto y los iconos.
+- **Tema** oscuro o claro y **siempre encima** de las demás ventanas.
+- **Cerrar al hacer clic fuera** y **cerrar al abrir un resultado**: apagados de serie.
+- **Escribir con Inicio abierto**: se puede apagar.
+- **Discos**: elige en cuáles buscar. El índice de un disco apagado no ocupa nada.
+
+Se guarda en `lince.ini`, junto al ejecutable. Al actualizar se conserva.
 
 ## Cómo funciona
 
@@ -42,26 +76,30 @@ Sintaxis de búsqueda:
   - un único bloque de nombres en UTF-8, donde los repetidos (`index.js`, `desktop.ini`, `LICENSE`…) se guardan una sola vez;
   - sin tamaños ni fechas.
 - No indexa carpetas que nadie busca (WinSxS, cachés de navegadores, temporales, papelera...). Así ahorra memoria y quita ruido de los resultados.
-- Los iconos se piden a Windows solo para las filas visibles y se liberan al cerrar la barra.
+- El índice vive en un archivo temporal mapeado en memoria, junto al ejecutable. No cuenta como memoria reservada y Windows puede soltar esas páginas cuando quiera. Se borra solo al cerrar Lince.
+- Lo pesado del shell de Windows (iconos, lista de aplicaciones, abrir como administrador) lo hace un ayudante: el mismo `lince.exe` en otro proceso, que solo existe mientras se usa la barra. Al cerrarse se lleva la memoria que el shell nunca devuelve.
+- El panel de configuración se dibuja en la misma ventana: no hay ventanas ocultas esperando.
+- Tras 15 segundos sin usar la barra, aunque siga a la vista, cierra el ayudante y devuelve la memoria a Windows.
 - La lista de ajustes y la calculadora están dentro del ejecutable: no ocupan memoria mientras no se usan.
-- Cuando la barra está oculta, devuelve la memoria a Windows.
 
 Proyecto independiente: no usa código de Everything ni tiene relación con voidtools. Solo sigue el mismo principio (leer la MFT y el diario USN), que está documentado por Microsoft.
 
 ## Memoria (medida en el mismo PC, Windows 11 26300)
 
-| | Lince 1.0 | Everything 1.4.1.1032 |
-|---|---|---|
-| Discos indexados | C: y D: (494 000 entradas) | Solo D: (63 000). En C: falla: `failed to read NTFS boot sector: 50` |
-| Memoria en el Administrador de tareas (conjunto de trabajo privado), en reposo | **0,1 MB** | 7,1 MB |
-| Memoria reservada (commit) | 22-27 MB | 10,2 MB |
-| Tamaño del índice | 16,9 MB | — |
-| Tiempo de indexado | 1,8 s | — |
-| Tiempo por búsqueda | 5-30 ms | — |
+| | Lince 1.1 | Lince 1.0 | Everything 1.4.1.1032 |
+|---|---|---|---|
+| Discos indexados | C:, D: y J: (538 000 entradas) | Los mismos | Solo D: (63 000). En C: falla: `failed to read NTFS boot sector: 50` |
+| Memoria privada en uso, en reposo | **0,1 MB** | 0,1 MB | 7,1 MB |
+| Memoria reservada (commit), en reposo | **3,1 MB** | 26,8 MB | 10,2 MB |
+| Tamaño del índice | 20 MB, en archivo temporal | Parecido, en memoria reservada | — |
+| Tiempo de indexado | 2,0 s | 1,8 s (dos discos) | — |
+| Tiempo por búsqueda | 4-25 ms | 5-30 ms | — |
 
-Everything lee el sector de arranque del disco en bruto, y en esta versión de Windows eso falla en C:. Lince usa la vía de `DeviceIoControl`, que sí funciona.
+La memoria privada en uso es la que enseña el Administrador de tareas. Con el PC en marcha sube hasta cerca de 1 MB mientras Lince apunta los cambios de los discos, y vuelve a bajar.
 
-La memoria reservada de Lince es mayor porque cubre dos discos; con solo D: su índice ocupa 1,5 MB.
+Mientras se busca, Lince usa unos 2 MB privados y el ayudante unos 4 MB. Además, Windows carga hasta 30 MB por proceso entre páginas del índice y bibliotecas del sistema, que se sueltan en el reposo. El archivo temporal del índice ocupa unos 42 MB de disco.
+
+Everything lee el sector de arranque del disco en bruto, y en esta versión de Windows eso falla en C:. Lince usa la vía de `DeviceIoControl`, que sí funciona. La cifra de Everything es con un solo disco.
 
 ## Instalar
 
@@ -77,11 +115,13 @@ Requisitos: Windows 10/11, discos NTFS y permisos de administrador, que hacen fa
 
 **Compilando:** `cargo build --release` (con `stable-x86_64-pc-windows-gnu` o MSVC) y después el mismo `instalar.ps1`.
 
+**Actualizar** es lo mismo: ejecuta el `instalar.ps1` de la versión nueva. La configuración se conserva.
+
 El instalador copia `lince.exe` a `C:\Program Files\Lince` y crea la tarea programada `\Lince\Lince`. Esa tarea lo abre al iniciar sesión, con privilegios elevados.
 
 Para quitarlo: `desinstalar.ps1`, también como administrador.
 
-Aunque Lince corre como administrador, todo lo que abre se lanza a través del Explorador, así que los programas se abren con permisos normales. La excepción es Ctrl+Mayús+Intro, que lo abre como administrador a propósito.
+Aunque Lince corre como administrador, todo lo que abre se lanza a través del Explorador, así que los programas se abren con permisos normales. La excepción es el atajo «Abrir como administrador», que lo hace a propósito.
 
 ## Pruebas
 
@@ -98,5 +138,7 @@ lince.exe --stats informe.txt
 ## Límites
 
 - Solo discos NTFS. No indexa unidades de red, USB en FAT/exFAT ni ReFS.
+- Los discos que se conectan con Lince ya abierto entran en el índice al reiniciarlo.
 - Busca por nombre, no por contenido.
 - No ordena por tamaño ni por fecha, porque no guarda esos datos.
+- Con Alt+Espacio como atajo, el menú de sistema de las ventanas y otros lanzadores que usen esa combinación dejan de recibirla.

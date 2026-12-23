@@ -7,66 +7,137 @@
 //!   meta:   u16  longitud del nombre (14 bits) + bit de carpeta + bit "no ASCII"
 //! = 10 bytes por registro + el nombre en UTF-8. Sin tamaños, fechas ni índices
 //! ordenados (lo que más memoria gasta en Everything).
+//!
+//! Todo vive en un archivo mapeado, no en el montón: no cuenta como memoria reservada
+//! y Windows puede soltar esas páginas cuando quiera sin pasar por el archivo de paginación.
 
 use crate::fold::{find_ascii_ci, find_exact, fold, fold_into, fold_utf8_into};
+use crate::wide::w;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
+use std::ptr::{null, null_mut};
+use std::slice::from_raw_parts_mut;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Memory::*;
 
-pub const EMPTY: u32 = u32::MAX;
+/// 0 = $MFT, que nunca es carpeta padre. Así un archivo recién creado (todo ceros) ya está vacío.
+pub const EMPTY: u32 = 0;
 pub const ROOT: u32 = 5;
 const DIR: u16 = 0x8000;
 const UNI: u16 = 0x4000;
 const LEN: u16 = 0x3FFF;
+/// Sitio de sobra para crecer. Es espacio en disco sin tocar: no gasta memoria.
+const SPARE_SLOTS: usize = 64 * 1024;
+const SPARE_NAMES: usize = 4 << 20;
+
+/// Memoria respaldada por un archivo que Windows borra solo al cerrarse.
+struct Map {
+    view: MEMORY_MAPPED_VIEW_ADDRESS,
+    section: HANDLE,
+    file: HANDLE,
+}
+unsafe impl Send for Map {}
+unsafe impl Sync for Map {}
+
+impl Map {
+    fn new(bytes: usize) -> Map {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let name = format!("indice-{}-{}.tmp", std::process::id(), N.fetch_add(1, Relaxed));
+        // Junto al exe (Archivos de programa): ahí solo escribe un administrador.
+        let path = std::env::current_exe().unwrap_or_default().with_file_name(name);
+        unsafe {
+            let file = CreateFileW(
+                w(&path.to_string_lossy()).as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                null(),
+                CREATE_ALWAYS,
+                FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED | FILE_FLAG_DELETE_ON_CLOSE,
+                null_mut(),
+            );
+            let section = |f| CreateFileMappingW(f, null(), PAGE_READWRITE, (bytes as u64 >> 32) as u32, bytes as u32, null());
+            let mut sec = section(file);
+            if sec.is_null() {
+                sec = section(INVALID_HANDLE_VALUE); // sin disco: memoria normal
+            }
+            let view = MapViewOfFile(sec, FILE_MAP_WRITE, 0, 0, 0);
+            assert!(!view.Value.is_null(), "sin memoria para el índice");
+            Map { view, section: sec, file }
+        }
+    }
+}
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe {
+            UnmapViewOfFile(self.view);
+            CloseHandle(self.section);
+            if self.file != INVALID_HANDLE_VALUE {
+                CloseHandle(self.file);
+            }
+        }
+    }
+}
+
+/// Borra índices que quedaron de un apagón (los que están en uso no se dejan borrar).
+pub fn clean_old() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(Ok(dir)) = exe.parent().map(std::fs::read_dir) else { return };
+    for e in dir.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with("indice-") && n.ends_with(".tmp") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
 
 pub struct Volume {
     pub letter: char,
-    parent: Vec<u32>,
-    off: Vec<u32>,
-    meta: Vec<u16>,
-    names: Vec<u8>,
+    /// Distingue este índice de otro del mismo disco creado al quitarlo y volverlo a poner.
+    pub id: u32,
+    // Trozos de `_map`; privados, así que no sobreviven al volumen.
+    parent: &'static mut [u32],
+    off: &'static mut [u32],
+    meta: &'static mut [u16],
+    names: &'static mut [u8],
+    nlen: usize,
     pub live: usize,
     garbage: usize,
+    _map: Map,
 }
 
 impl Volume {
     pub fn new(letter: char, slots: usize, name_bytes: usize) -> Self {
-        let mut v = Volume {
-            letter,
-            parent: Vec::with_capacity(slots),
-            off: Vec::with_capacity(slots),
-            meta: Vec::with_capacity(slots),
-            names: Vec::with_capacity(name_bytes),
-            live: 0,
-            garbage: 0,
-        };
-        v.parent.resize(slots, EMPTY);
-        v.off.resize(slots, 0);
-        v.meta.resize(slots, 0);
-        v
+        let map = Map::new(slots * 10 + name_bytes);
+        let p = map.view.Value as *mut u8;
+        // SAFETY: el mapa mide slots*10 + name_bytes, empieza alineado a página y vive lo mismo que el volumen.
+        unsafe {
+            Volume {
+                letter,
+                id: 0,
+                parent: from_raw_parts_mut(p as *mut u32, slots),
+                off: from_raw_parts_mut(p.add(slots * 4) as *mut u32, slots),
+                meta: from_raw_parts_mut(p.add(slots * 8) as *mut u16, slots),
+                names: from_raw_parts_mut(p.add(slots * 10), name_bytes),
+                nlen: 0,
+                live: 0,
+                garbage: 0,
+                _map: map,
+            }
+        }
     }
 
     pub fn slots(&self) -> usize {
         self.parent.len()
     }
     pub fn name_bytes(&self) -> usize {
-        self.names.len()
+        self.nlen
     }
-    /// Bytes reservados por el índice.
+    /// Bytes con datos en el índice.
     pub fn memory(&self) -> usize {
-        self.parent.capacity() * 4 + self.off.capacity() * 4 + self.meta.capacity() * 2 + self.names.capacity()
-    }
-
-    fn ensure(&mut self, ri: usize) {
-        if ri >= self.parent.len() {
-            let n = ri + 1 + 4096;
-            let extra = n - self.parent.len();
-            self.parent.reserve_exact(extra);
-            self.off.reserve_exact(extra);
-            self.meta.reserve_exact(extra);
-            self.parent.resize(n, EMPTY);
-            self.off.resize(n, 0);
-            self.meta.resize(n, 0);
-        }
+        self.slots() * 10 + self.nlen
     }
 
     #[inline]
@@ -77,7 +148,6 @@ impl Volume {
     /// Añade o actualiza un registro. El nombre llega en UTF-16 (tal como lo da NTFS).
     pub fn set(&mut self, r: u32, parent: u32, name16: &[u16], is_dir: bool) {
         let ri = r as usize;
-        self.ensure(ri);
         // Codificar primero en un búfer de pila (NTFS: máx. 255 unidades UTF-16 = 765 bytes).
         let mut tmp = [0u8; 1024];
         let mut len = 0usize;
@@ -95,7 +165,9 @@ impl Volume {
             tmp[len..len + e.len()].copy_from_slice(e);
             len += e.len();
         }
-        let len = len.min(LEN as usize);
+        if ri >= self.slots() || self.nlen + len > self.names.len() {
+            self.rebuild(self.slots().max(ri + 1) + SPARE_SLOTS);
+        }
         let new_meta = len as u16 | if is_dir { DIR } else { 0 } | if uni { UNI } else { 0 };
         if self.parent[ri] != EMPTY {
             if self.meta[ri] == new_meta && self.name(ri) == &tmp[..len] {
@@ -106,13 +178,9 @@ impl Volume {
         } else {
             self.live += 1;
         }
-        // Crecer en pasos pequeños, nunca duplicando (la memoria reservada cuenta).
-        if self.names.len() + len > self.names.capacity() {
-            let step = (self.names.len() / 32).max(64 * 1024);
-            self.names.reserve_exact(step);
-        }
-        let start = self.names.len();
-        self.names.extend_from_slice(&tmp[..len]);
+        let start = self.nlen;
+        self.names[start..start + len].copy_from_slice(&tmp[..len]);
+        self.nlen += len;
         self.parent[ri] = parent;
         self.off[ri] = start as u32;
         self.meta[ri] = new_meta;
@@ -139,33 +207,49 @@ impl Volume {
     }
 
     pub fn needs_compact(&self) -> bool {
-        self.garbage > (1 << 20) && self.garbage * 3 > self.names.len()
+        self.garbage > (1 << 20) && self.garbage * 3 > self.nlen
     }
 
-    /// Reescribe la tabla de nombres sin los restos de borrados y renombrados, y guarda
-    /// una sola vez cada nombre repetido (index.js, desktop.ini, LICENSE...).
     pub fn compact(&mut self) {
-        // Con nombres compartidos, `garbage` puede contar de más: solo sirve de aviso.
-        let mut nn: Vec<u8> = Vec::with_capacity(self.names.len().saturating_sub(self.garbage).max(1024));
-        {
-            let names = &self.names;
-            let mut seen: HashMap<&[u8], u32> = HashMap::with_capacity(self.live);
-            for ri in 0..self.parent.len() {
-                if self.parent[ri] == EMPTY {
-                    continue;
-                }
-                let o = self.off[ri] as usize;
-                let n = &names[o..o + (self.meta[ri] & LEN) as usize];
-                self.off[ri] = *seen.entry(n).or_insert_with(|| {
-                    nn.extend_from_slice(n);
-                    (nn.len() - n.len()) as u32
-                });
+        self.rebuild(self.slots());
+    }
+
+    /// Pasa el índice a un archivo nuevo sin los restos de borrados y renombrados, y guarda
+    /// una sola vez cada nombre repetido (index.js, desktop.ini, LICENSE...).
+    fn rebuild(&mut self, slots: usize) {
+        let mut n = Volume::new(self.letter, slots, self.nlen + SPARE_NAMES);
+        n.id = self.id;
+        n.live = self.live;
+        // Tabla de dispersión con solo la posición de cada nombre (4 bytes por hueco).
+        let mask = (self.live * 3 / 2).next_power_of_two().max(1024) - 1;
+        let mut seen = vec![u32::MAX; mask + 1];
+        for ri in 0..self.slots() {
+            if self.parent[ri] == EMPTY {
+                continue;
             }
+            let name = self.name(ri);
+            let hash = name.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+            let mut i = (hash ^ (hash >> 32)) as usize & mask;
+            let at = loop {
+                let o = seen[i] as usize;
+                if seen[i] == u32::MAX {
+                    let o = n.nlen;
+                    n.names[o..o + name.len()].copy_from_slice(name);
+                    n.nlen += name.len();
+                    seen[i] = o as u32;
+                    break o;
+                }
+                // Si coincide con el principio de otro nombre también vale: la longitud va aparte.
+                if n.names[..n.nlen].get(o..o + name.len()) == Some(name) {
+                    break o;
+                }
+                i = (i + 1) & mask;
+            };
+            n.parent[ri] = self.parent[ri];
+            n.meta[ri] = self.meta[ri];
+            n.off[ri] = at as u32;
         }
-        // Margen para ~10 000 nombres nuevos sin copiar toda la tabla.
-        nn.shrink_to(nn.len() + 256 * 1024);
-        self.names = nn;
-        self.garbage = 0;
+        *self = n;
     }
 
     /// Ruta completa (C:\carpeta\archivo). Devuelve false si el registro ya no existe.

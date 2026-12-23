@@ -7,7 +7,7 @@ use crate::{UI_HWND, VOLS};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -42,6 +42,10 @@ pub const EXCLUDES: &[&str] = &[
     "$WinREAgent",
     "ProgramData\\Microsoft\\Windows\\WER",
     "ProgramData\\Package Cache",
+    "ProgramData\\Microsoft\\Windows\\Containers",
+    // Accesos directos del menú Inicio: ya salen como aplicaciones.
+    "ProgramData\\Microsoft\\Windows\\Start Menu",
+    "Users\\*\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu",
     "Users\\*\\AppData\\Local\\Temp",
     "Users\\*\\AppData\\Local\\Microsoft\\Windows\\INetCache",
     "Users\\*\\AppData\\Local\\Packages\\*\\AC",
@@ -222,73 +226,90 @@ pub fn build(letter: char, h: HANDLE, j: &Journal) -> Result<Volume, u32> {
     Ok(v)
 }
 
-/// Hilo por volumen: indexa y luego aplica los cambios del diario USN para siempre.
+/// Hilo por volumen: indexa y luego aplica los cambios del diario USN hasta que se quite el disco.
 pub fn run(letter: char) {
-    let fail = || {
-        crate::PENDING.fetch_sub(1, Ordering::Relaxed);
-        crate::FAILED.fetch_add(1, Ordering::Relaxed);
-    };
-    let Ok(h) = open(letter) else { return fail() };
-    let Ok(mut j) = journal(h.0) else { return fail() };
-    match build(letter, h.0, &j) {
-        Ok(v) => VOLS.write().unwrap().push(v),
-        Err(_) => return fail(),
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut first = true;
+    let mut wait = 5;
+    loop {
+        let built = open(letter).and_then(|h| {
+            let j = journal(h.0)?;
+            let v = build(letter, h.0, &j)?;
+            Ok((h, j, v))
+        });
+        if first {
+            crate::PENDING.fetch_sub(1, Ordering::Relaxed);
+        }
+        match built {
+            Ok((h, j, mut v)) => {
+                v.id = id;
+                {
+                    let mut vols = VOLS.write().unwrap();
+                    match vols.iter().position(|o| o.id == id) {
+                        Some(p) => vols[p] = v,
+                        // Lo quitaron en Configuración mientras se indexaba (o lo volvieron a poner y ya está).
+                        None if !first || crate::skipped(letter) || vols.iter().any(|o| o.letter == letter) => return,
+                        None => vols.push(v),
+                    }
+                }
+                first = false;
+                notify_ui();
+                if !watch(h.0, &j, id) {
+                    return;
+                }
+            }
+            Err(_) if first => {
+                crate::FAILED.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            Err(_) => {}
+        }
+        // Diario borrado o disco formateado: reindexar, cada vez con más calma si sigue fallando.
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+        wait = (wait * 2).min(300);
     }
-    crate::PENDING.fetch_sub(1, Ordering::Relaxed);
-    notify_ui();
+}
 
+/// Aplica los cambios del diario. false = el disco ya no está en el índice; true = hay que reindexar.
+fn watch(h: HANDLE, j: &Journal, id: u32) -> bool {
     let mut buf = vec![0u64; 8 * 1024]; // 64 KB
     let mut start = j.next;
+    let mut told = std::time::Instant::now();
     loop {
         let rd = ReadUsn { start, mask: R_CREATE | R_DELETE | R_OLD | R_NEW, only_close: 1, timeout: 0, wait_bytes: 1, id: j.id };
         // Bloquea hasta que haya cambios.
-        match ioctl(h.0, FSCTL_READ_USN_JOURNAL, &rd as *const _ as _, size_of::<ReadUsn>(), buf.as_mut_ptr() as _, buf.len() * 8) {
-            Ok(n) if n >= 8 => {
-                let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, n) };
-                start = i64::from_le_bytes(bytes[0..8].try_into().unwrap());
-                if n == 8 {
-                    continue;
-                }
-                let mut vols = VOLS.write().unwrap();
-                let Some(v) = vols.iter_mut().find(|v| v.letter == letter) else { continue };
-                let mem0 = v.memory();
-                each_record(&bytes[8..], |rec, parent, attrs, reason, name| {
-                    if rec < 24 {
-                        return;
-                    }
-                    if reason & R_DELETE != 0 {
-                        v.remove(rec);
-                    } else if v.has(parent) {
-                        v.set(rec, parent, name, attrs & 0x10 != 0);
-                    } else {
-                        v.remove(rec); // movido a una carpeta excluida
-                    }
-                });
-                if v.needs_compact() {
-                    v.compact();
-                }
-                // El índice creció o se compactó: avisar para devolver la memoria tocada.
-                let grew = v.memory() != mem0;
-                drop(vols);
-                if grew {
-                    notify_ui();
-                }
+        let n = match ioctl(h, FSCTL_READ_USN_JOURNAL, &rd as *const _ as _, size_of::<ReadUsn>(), buf.as_mut_ptr() as _, buf.len() * 8) {
+            Ok(n) if n >= 8 => n,
+            _ => return true,
+        };
+        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, n) };
+        start = i64::from_le_bytes(bytes[0..8].try_into().unwrap());
+        let mut vols = VOLS.write().unwrap();
+        let Some(v) = vols.iter_mut().find(|v| v.id == id) else { return false };
+        let slots = v.slots();
+        each_record(&bytes[8..], |rec, parent, attrs, reason, name| {
+            if rec < 24 {
+                return;
             }
-            Ok(_) => {}
-            Err(_) => {
-                // Diario borrado o reiniciado: reindexar el volumen entero.
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                if let Ok(nj) = journal(h.0) {
-                    if let Ok(nv) = build(letter, h.0, &nj) {
-                        let mut vols = VOLS.write().unwrap();
-                        if let Some(v) = vols.iter_mut().find(|v| v.letter == letter) {
-                            *v = nv;
-                        }
-                        j = nj;
-                        start = nj.next;
-                    }
-                }
+            if reason & R_DELETE != 0 {
+                v.remove(rec);
+            } else if v.has(parent) {
+                v.set(rec, parent, name, attrs & 0x10 != 0);
+            } else {
+                v.remove(rec); // movido a una carpeta excluida
             }
+        });
+        let compact = v.needs_compact();
+        if compact {
+            v.compact();
+        }
+        // Se rehízo entero, o lleva rato apuntando cambios: avisar para devolver la memoria tocada.
+        let rebuilt = compact || v.slots() != slots;
+        drop(vols);
+        if rebuilt || told.elapsed().as_secs() > 300 {
+            told = std::time::Instant::now();
+            notify_ui();
         }
     }
 }
