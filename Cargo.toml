@@ -2,7 +2,7 @@
 name = "lince"
 version = "1.1.1"
 edition = "2021"
-description = "Buscador ligero para Windows: indice NTFS propio (MFT + diario USN), apps y configuracion"
+description = "Lightweight search bar for Windows / Barra de busqueda ligera para Windows"
 
 [dependencies.windows-sys]
 version = "0.59"

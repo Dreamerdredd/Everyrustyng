@@ -2,7 +2,7 @@
 //! Tabla fija dentro del exe: no ocupa memoria de trabajo.
 //! (nombre, palabras clave sin tildes, destino)
 
-// shortcut: rutas con C:\Windows fijo; si algún día hace falta otra unidad, leer %SystemRoot%.
+// Las rutas con C:\Windows se cambian por la carpeta real de Windows al buscar (ver ui.rs).
 pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("Configuración de Lince", "ajustes lince atajos teclas barra posicion tamano tema", crate::ui::OWN_SETTINGS),
     ("Wi-Fi", "wifi red inalambrica internet conexion", "ms-settings:network-wifi"),

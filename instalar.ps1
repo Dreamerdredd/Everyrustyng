@@ -1,5 +1,7 @@
-# Instala Lince: copia el exe a Program Files y crea la tarea que lo abre al iniciar sesion
-# (como administrador, necesario para leer los discos). Ejecutar como administrador.
+# ES: Instala o actualiza Lince. Copia lince.exe a Archivos de programa y crea la tarea que lo abre al
+#     iniciar sesion (como administrador, necesario para leer los discos). Ejecutar como administrador.
+# EN: Installs or updates Lince. Copies lince.exe to Program Files and creates the task that opens it when
+#     you sign in (as administrator, needed to read the drives). Run it as administrator.
 $ErrorActionPreference = 'Stop'
 # lince.exe junto al script (descarga de la release) o el compilado con cargo.
 $src = Join-Path $PSScriptRoot 'lince.exe'
@@ -19,4 +21,9 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -Priority 4 -Allo
 Register-ScheduledTask -TaskPath '\Lince\' -TaskName 'Lince' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskPath '\Lince\' -TaskName 'Lince'
 Start-Sleep -Seconds 2
-if (Get-Process lince -ErrorAction SilentlyContinue) { 'Lince instalado y abierto.' } else { 'ERROR: Lince no arranco.' }
+if (Get-Process lince -ErrorAction SilentlyContinue) {
+    'Lince instalado y abierto. Pulsa Win+S para buscar.'
+    'Lince is installed and running. Press Win+S to search.'
+} else {
+    'ERROR: Lince no arranco. / Lince did not start.'
+}
